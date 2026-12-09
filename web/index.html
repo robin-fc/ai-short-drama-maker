@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#131418">
+  <meta name="description" content="从剧本到分镜视频的本地 AI 短剧工作台">
+  <title>TaleFrame · AI 短剧工作台</title>
+  <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/canvas.css">
+  <link rel="icon" href="data:,">
+  <script type="module" src="/app.mjs"></script>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <button class="brand" data-action="projects" aria-label="TaleFrame 项目列表"><span class="brand-mark" data-icon="brand"></span><span>TaleFrame</span></button>
+      <span class="top-divider"></span>
+      <button class="project-switch" data-action="projects"><span data-icon="folder"></span><span id="top-project">工作台</span><span data-icon="chevrons"></span></button>
+      <div class="top-actions">
+        <button class="button quiet" data-action="settings" title="模型设置"><span data-icon="settings"></span><span class="desktop-label">模型设置</span></button>
+        <button class="button outlined" data-action="export"><span data-icon="export"></span><span>剪映导出</span></button>
+        <button class="button primary" id="run-button" data-action="run" disabled><span data-icon="play"></span><span>一键生成</span></button>
+      </div>
+    </header>
+    <div class="studio">
+      <aside class="left-panel" aria-label="剧集和分镜">
+        <div class="left-heading"><span>项目</span><button class="icon-button" title="新建项目" aria-label="新建项目" data-action="create" data-icon="plus"></button></div>
+        <div id="left-project" class="left-project"></div>
+        <div class="left-content" id="scene-list"></div>
+        <div class="left-footer"><span class="local-dot"></span><span>本地工作区</span><button class="icon-button" data-action="shortcuts" data-icon="help" aria-label="画布快捷键" title="画布快捷键"></button></div>
+      </aside>
+      <main class="workspace" aria-label="无限工作流画布">
+        <div class="workspace-top">
+          <button class="icon-button mobile-list" data-action="toggle-left" aria-label="剧集和分镜" data-icon="panels"></button>
+          <div class="workspace-label"><span data-icon="workflow"></span><span>工作流画布</span></div>
+          <span class="workspace-divider"></span>
+          <span class="episode-crumb" id="episode-crumb"></span>
+          <div class="workspace-status" id="workspace-status" aria-live="polite"></div>
+          <button class="icon-button mobile-inspector" data-action="toggle-right" aria-label="节点详情" data-icon="tune"></button>
+        </div>
+        <div id="canvas" class="canvas-host"></div>
+      </main>
+      <aside class="right-panel" aria-label="节点详情与调用记录">
+        <div class="inspector-tabs" role="tablist" aria-label="详情面板">
+          <button role="tab" aria-selected="true" data-action="inspect"><span data-icon="tune"></span>节点详情</button>
+          <button role="tab" aria-selected="false" data-action="logs"><span data-icon="activity"></span>调用记录</button>
+          <button class="icon-button inspector-close" data-action="toggle-right" data-icon="close" aria-label="关闭详情"></button>
+        </div>
+        <div id="inspector" class="inspector" role="tabpanel"></div>
+      </aside>
+    </div>
+  </div>
+  <dialog id="dialog"></dialog>
+  <div class="toast-region" id="toast-region" role="status" aria-live="polite"></div>
+</body>
+</html>

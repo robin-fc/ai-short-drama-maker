@@ -1,0 +1,13 @@
+{
+  "name": "ai-short-drama-maker",
+  "version": "0.1.0",
+  "description": "Turn a script into AI storyboard clips on an infinite canvas.",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server/index.mjs",
+    "test": "node --test"
+  },
+  "license": "MIT"
+}
