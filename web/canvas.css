@@ -90,15 +90,31 @@
 .tf-node:focus-visible { outline: 2px solid var(--tf-accent); outline-offset: 5px; }
 .tf-node:hover { border-color: #71727c; }
 .tf-node-selected, .tf-node-selected:hover {
+  cursor: move;
   z-index: 1;
   border-color: var(--tf-accent);
   box-shadow: 0 0 0 1px #c6ff5524, 0 8px 24px #0007;
 }
 
-.tf-node-plan {
+.tf-node-plan, .tf-node-performance, .tf-node-storyboard, .tf-node-review {
   height: 170px;
   --tf-type-color: #d8ccff;
   --tf-type-bg: #383049;
+}
+
+.tf-node-library { height: 170px; --tf-type-color: #f1caa2; --tf-type-bg: #433328; }
+.tf-node-library .tf-node-body { padding: 8px; }
+.tf-node-library .tf-node-script-text { -webkit-line-clamp: 4; }
+.tf-canvas-marquee { position: absolute; z-index: 3; pointer-events: none; border: 1px solid var(--tf-accent); background: #c6ff5519; }
+.tf-canvas-groups { position: absolute; pointer-events: none; }
+.tf-canvas-group { position: absolute; box-sizing: border-box; border: 1px dashed #6c7185; border-radius: 16px; background: #757f9d0b; padding: 6px 12px; font-size: 10px; color: #aeb3c6; }
+.tf-canvas-selection { position: absolute; z-index: 2; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; gap: 12px; align-items: center; padding: 6px 10px; border: 1px solid var(--tf-line); border-radius: 9px; background: #1a1b21ee; font-size: 11px; white-space: nowrap; }
+.tf-canvas-selection button { color: #ff9e9c; }
+
+.tf-node-asset {
+  height: 188px;
+  --tf-type-color: #f1caa2;
+  --tf-type-bg: #433328;
 }
 
 .tf-node-image {
@@ -169,7 +185,7 @@
 
 .tf-node-body { margin: 0 7px; }
 
-.tf-node-plan .tf-node-body {
+.tf-node-plan .tf-node-body, .tf-node-performance .tf-node-body, .tf-node-storyboard .tf-node-body, .tf-node-review .tf-node-body {
   box-sizing: border-box;
   height: 122px;
   padding: 11px 10px;
@@ -410,6 +426,7 @@
 }
 
 @media (max-width: 480px) {
+  .tf-canvas-selection { bottom: 65px; }
   .tf-canvas-toolbar { top: 10px; left: 10px; }
   .tf-canvas-zoom { bottom: 10px; left: 10px; }
   .tf-canvas-minimap { right: 10px; bottom: 10px; }

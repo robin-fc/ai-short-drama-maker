@@ -17,13 +17,13 @@ function json(response, data, status = 200) {
   response.end(JSON.stringify(data));
 }
 
-async function body(request) {
+async function body(request, limit = 512000) {
   if (!/^application\/json\b/i.test(request.headers['content-type'] ?? '')) throw new AppError(415, '请求需要 JSON 格式。');
   const chunks = [];
   let length = 0;
   for await (const chunk of request) {
     length += chunk.length;
-    if (length > 512000) throw new AppError(413, '内容过长。');
+    if (length > limit) throw new AppError(413, '内容过长。');
     chunks.push(chunk);
   }
   try {
@@ -88,7 +88,13 @@ export async function createApp({ dataRoot = path.join(root, '.data'), workflowO
     return {};
   });
   for (const provider of listProviders()) {
-    if (provider.keyEnv && credentials[provider.keyEnv] && !process.env[provider.keyEnv]) process.env[provider.keyEnv] = credentials[provider.keyEnv];
+    const savedEndpoint = credentials[provider.baseEnv];
+    if (credentials[provider.keyEnv] && provider.endpoints?.some(({ url }) => url === savedEndpoint)) {
+      process.env[provider.baseEnv] = savedEndpoint;
+      process.env[provider.keyEnv] = credentials[provider.keyEnv];
+    } else if (provider.keyEnv && credentials[provider.keyEnv] && !process.env[provider.keyEnv]) {
+      process.env[provider.keyEnv] = credentials[provider.keyEnv];
+    }
   }
   let credentialWrite = Promise.resolve();
   const exports = new Map();
@@ -99,17 +105,22 @@ export async function createApp({ dataRoot = path.join(root, '.data'), workflowO
     if (resource === 'settings' && !id) {
       if (method === 'GET') return json(response, { providers: listProviders(), draftConfigured: Boolean(await detectDraft()) });
       if (method === 'POST') {
-        const { providerId, apiKey } = await body(request);
+        const { providerId, apiKey, endpoint } = await body(request);
         const provider = listProviders().find((item) => item.id === providerId);
         if (!provider?.keyEnv || typeof apiKey !== 'string' || !apiKey.trim() || apiKey.length > 4000 || /[\r\n]/.test(apiKey)) {
           throw new AppError(400, '请选择渠道并填写有效的 API Key。');
         }
+        if (endpoint && !provider.endpoints?.some(({ url }) => url === endpoint)) {
+          throw new AppError(400, '请选择支持的 API 站点。');
+        }
         const save = credentialWrite.then(async () => {
           const next = { ...credentials, [provider.keyEnv]: apiKey.trim() };
+          if (endpoint) next[provider.baseEnv] = endpoint;
           const temp = `${credentialFile}.tmp`;
           await writeFile(temp, JSON.stringify(next), { mode: 0o600 });
           await rename(temp, credentialFile);
           Object.assign(credentials, next);
+          if (endpoint) process.env[provider.baseEnv] = endpoint;
           process.env[provider.keyEnv] = next[provider.keyEnv];
         });
         credentialWrite = save.catch(() => {});
@@ -122,7 +133,15 @@ export async function createApp({ dataRoot = path.join(root, '.data'), workflowO
       if (!id && method === 'POST') return json(response, await workflow.create(await body(request)), 201);
       if (id && !action && method === 'GET') return json(response, workflow.get(id));
       if (id && !action && method === 'PATCH') return json(response, await workflow.edit(id, await body(request)));
+      if (id && !action && method === 'DELETE') return json(response, await workflow.deleteProject(id));
+      if (id && action === 'canvas' && method === 'POST') return json(response, await workflow.canvasCommand(id, await body(request)));
+      if (id && action === 'script-optimization' && method === 'POST') {
+        if (!detail) return json(response, await workflow.optimizeScript(id, await body(request)));
+        if (detail === 'apply') return json(response, await workflow.applyScriptOptimization(id, await body(request)));
+      }
+      if (id && action === 'visual-assets' && detail && method === 'PATCH') return json(response, await workflow.editVisualAsset(id, detail, await body(request, 15_000_000)));
       if (id && action === 'nodes' && detail && method === 'PATCH') return json(response, await workflow.editNode(id, detail, await body(request)));
+      if (id && action === 'nodes' && detail && method === 'DELETE') return json(response, await workflow.deleteNode(id, detail));
       if (id && action === 'scenes' && detail && method === 'POST') return json(response, await workflow.addScene(id, detail, await body(request)), 201);
       if (id && action === 'control' && method === 'POST') return json(response, await workflow.control(id, await body(request)));
       if (id && action === 'logs' && method === 'GET') {

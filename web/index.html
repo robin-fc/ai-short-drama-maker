@@ -8,6 +8,7 @@
   <title>TaleFrame · AI 短剧工作台</title>
   <link rel="stylesheet" href="/app.css">
   <link rel="stylesheet" href="/canvas.css">
+  <link rel="stylesheet" href="/script-workspace.css">
   <link rel="icon" href="data:,">
   <script type="module" src="/app.mjs"></script>
 </head>
@@ -36,6 +37,7 @@
           <div class="workspace-label"><span data-icon="workflow"></span><span>工作流画布</span></div>
           <span class="workspace-divider"></span>
           <span class="episode-crumb" id="episode-crumb"></span>
+          <button class="workspace-script button quiet" data-action="edit-script" title="打开剧本工作区" disabled><span data-icon="book"></span>剧本</button>
           <div class="workspace-status" id="workspace-status" aria-live="polite"></div>
           <button class="icon-button mobile-inspector" data-action="toggle-right" aria-label="节点详情" data-icon="tune"></button>
         </div>
@@ -52,6 +54,7 @@
     </div>
   </div>
   <dialog id="dialog"></dialog>
+  <dialog id="script-workspace" class="script-workspace"></dialog>
   <div class="toast-region" id="toast-region" role="status" aria-live="polite"></div>
 </body>
 </html>

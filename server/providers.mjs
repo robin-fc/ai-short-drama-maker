@@ -1,23 +1,31 @@
 import { setTimeout as wait } from 'node:timers/promises';
+import { STORYBOARD_SYSTEM } from './storyboard.mjs';
+import { planScreenplay, PlanningOutputError, PLANNING_STAGES } from './planning.mjs';
 
 export const DEFAULT_MODELS = Object.freeze({
   plan: Object.freeze({ provider: 'agnes', model: 'agnes-3.0-flash' }),
   image: Object.freeze({ provider: 'agnes', model: 'agnes-image-2.5-flash' }),
-  video: Object.freeze({ provider: 'agnes', model: 'agnes-video-2.5' }),
+  video: Object.freeze({ provider: 'grsai', model: 'wan-3.0' }),
 });
 
-const STORYBOARD_SYSTEM = [
-  '你是短片分镜导演。根据输入剧本规划可单独生成的视频镜头。',
-  '严格按 JSON 对象输出，包含 episodes 数组，每项包含 title 和 scenes。',
-  '每个 scenes 元素必须包含 title、description、imagePrompt、videoPrompt 和 duration（整数秒）。',
-  '保留明确的集次与剧情顺序，未分集的输入生成一集。每集至少一个镜头，每个镜头聚焦一个动作。',
-  'imagePrompt 描述首帧的构图、光线、景别和人物特征。videoPrompt 描述动作、运镜、节奏和环境音，并明确有对白时的说话内容。',
-  '各镜头重复必要的人物外观与场景特征，确保形象一致。没有额外要求时，每镜头 4 至 8 秒。',
+export function supportsImageReferences(provider, model) {
+  return provider === DEFAULT_MODELS.image.provider && model === DEFAULT_MODELS.image.model;
+}
+
+const SCRIPT_OPTIMIZATION_SYSTEM = [
+  '你是短剧编剧助手。结合当前剧本、可用的拟稿和对话，按用户要求讨论或修改剧本。',
+  '讨论、分析或需要澄清时只回答问题。改写时说明改了什么。',
+  '延续拟稿修改时，以提供的最近拟稿为起点；用户要求从原稿开始时，使用项目剧本。',
+  '保留未要求修改的剧情、人物、分集、场次、段落和原稿语言，除非用户明确提出改动。',
+  '只输出 JSON 对象，reply 是必填的简短回复或改动说明。',
+  '局部改写优先返回 base（"script" 表示项目剧本，"draft" 表示最近拟稿）和 edits 数组。每项包含 original 与 replacement 两个字符串。original 必须逐字复制底稿中唯一出现的连续片段，各片段不得重叠。删除片段时 replacement 为 ""。',
+  '需要重写全文时返回完整 script，省略 edits。仅讨论时将 script 设为 null 并省略 edits。',
+  '不要在 script 中添加说明、外层代码围栏或未修改部分的省略标记。',
 ].join('\n');
 
 const ratios = new Set(['1:1', '4:3', '3:4', '16:9', '9:16', '21:9']);
 const pendingFor = 20 * 60_000;
-const failedStatuses = new Set(['fail', 'failed', 'error', 'canceled', 'cancelled', 'expired', 'unknown', 'aborted', 'rejected', 'deleted', 'incomplete']);
+const failedStatuses = new Set(['fail', 'failed', 'error', 'canceled', 'cancelled', 'expired', 'unknown', 'aborted', 'rejected', 'deleted', 'incomplete', 'violation']);
 const successfulStatuses = new Set(['succeeded', 'success', 'completed', 'complete', 'done']);
 
 function envValue(name) {
@@ -49,40 +57,107 @@ function json(request, url, headers, body) {
   });
 }
 
-function storyboardInput(prompt, input) {
-  const sections = [`作品标题：${input.title || '未命名短剧'}`, `画幅：${input.aspect || '16:9'}`];
-  if (prompt) sections.push(`分镜要求：${prompt}`);
-  if (input.script) sections.push(`剧本原文\n${input.script}`);
-  return sections.join('\n\n');
+function scriptOptimizationMessages({ title, script, draft, turns = [], message }) {
+  const context = JSON.stringify({ title, script, ...(draft && { draft }) });
+  return [...turns, { message }].flatMap((turn, index) => [
+    { role: 'user', content: index === 0 ? `以下 JSON 是当前项目剧本的资料，draft 若存在则为最近拟稿。\n${context}\n\n用户请求：${turn.message}` : turn.message },
+    ...(turn.reply ? [{ role: 'assistant', content: turn.reply }] : []),
+  ]);
 }
 
-function parseStoryboard(content) {
-  if (Array.isArray(content)) content = content.map(part => part.text || '').join('');
+function parseTextObject(content, message, { sceneArray = false } = {}) {
+  if (Array.isArray(content)) content = content.map(part => typeof part?.text === 'string' ? part.text : '').join('');
   const formatted = typeof content === 'string' ? content.trim() : '';
-  const fenced = formatted.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
-  const block = fenced?.[1] || formatted;
-  let parsed;
-  try {
-    parsed = JSON.parse(block.slice(block.indexOf('{'), block.lastIndexOf('}') + 1));
-  } catch {
-    throw new Error('文本模型未返回可解析的分镜 JSON，请检查调用记录并重试');
+  let direct;
+  try { direct = JSON.parse(formatted); } catch { /* Try wrapped JSON below. */ }
+  if (direct !== undefined) {
+    if (sceneArray && Array.isArray(direct)) return { shots: direct };
+    if (direct && typeof direct === 'object' && !Array.isArray(direct)) return direct;
+    throw new Error(message);
   }
-  if (!Array.isArray(parsed.episodes) || !parsed.episodes.length || parsed.episodes.some(episode => !Array.isArray(episode?.scenes) || !episode.scenes.length)) {
-    throw new Error('文本模型返回的分集或分镜为空，请检查调用记录并重试');
+  const candidates = [];
+  // Models may put examples before the final object. Keep complete outer objects
+  // separate; braces and escaped quotes inside JSON strings do not end an object.
+  for (let start = 0; start < formatted.length; start++) {
+    if (!['{', '['].includes(formatted[start])) continue;
+    const stack = [];
+    let quoted = false, escaped = false;
+    for (let end = start; end < formatted.length; end++) {
+      const char = formatted[end];
+      if (quoted) {
+        if (escaped) escaped = false;
+        else if (char === '\\') escaped = true;
+        else if (char === '"') quoted = false;
+      } else if (char === '"') quoted = true;
+      else if (char === '{' || char === '[') stack.push(char);
+      else if (char === '}' || char === ']') {
+        const opening = stack.pop();
+        if ((char === '}' && opening !== '{') || (char === ']' && opening !== '[')) {
+          start = end;
+          break;
+        }
+        if (!stack.length) {
+          candidates.push(formatted.slice(start, end + 1));
+          start = end;
+          break;
+        }
+      }
+      // Never salvage a nested object from a truncated outer result.
+      if (end === formatted.length - 1) throw new Error(message);
+    }
   }
-  return {
-    episodes: parsed.episodes.map((episode, episodeIndex) => ({
-      title: stringValue(episode.title) || `第 ${episodeIndex + 1} 集`,
-      scenes: episode.scenes.map((scene, sceneIndex) => {
-        const title = stringValue(scene?.title) || `分镜 ${sceneIndex + 1}`;
-        const imagePrompt = stringValue(scene?.imagePrompt);
-        const videoPrompt = stringValue(scene?.videoPrompt);
-        const description = stringValue(scene?.description) || imagePrompt || videoPrompt;
-        if (!description) throw new Error(`文本模型未填写第 ${episodeIndex + 1} 集分镜 ${sceneIndex + 1} 的内容`);
-        return { title, description, imagePrompt: imagePrompt || description, videoPrompt: videoPrompt || description, duration: durationWithin(scene?.duration, 4, 12) };
-      }),
-    })),
-  };
+  for (const candidate of candidates.reverse()) {
+    try {
+      const parsed = JSON.parse(candidate);
+      if (sceneArray && Array.isArray(parsed)) return { shots: parsed };
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    } catch {
+      // The fallback handles responses wrapped in prose or a code block.
+    }
+  }
+  throw new Error(message);
+}
+
+function applyScriptEdits(source, edits) {
+  if (typeof source !== 'string' || !Array.isArray(edits) || !edits.length) {
+    throw new Error('文本模型返回的局部改稿缺少底稿或修改内容。');
+  }
+  const replacements = edits.map((edit) => {
+    const { original, replacement } = edit ?? {};
+    if (typeof original !== 'string' || !original.trim() || typeof replacement !== 'string') {
+      throw new Error('文本模型返回了无效的局部修改。');
+    }
+    const start = source.indexOf(original);
+    if (start < 0 || source.indexOf(original, start + 1) >= 0) {
+      throw new Error('局部修改无法在底稿中唯一定位，请指定场景后重试。');
+    }
+    return { start, end: start + original.length, replacement };
+  }).sort((a, b) => a.start - b.start);
+
+  const parts = [];
+  let cursor = 0;
+  for (const { start, end, replacement } of replacements) {
+    if (start < cursor) throw new Error('文本模型返回的局部修改相互重叠，请重试。');
+    parts.push(source.slice(cursor, start), replacement);
+    cursor = end;
+  }
+  parts.push(source.slice(cursor));
+  const revised = parts.join('').trim();
+  if (!revised) throw new Error('局部修改后的剧本为空，请重试。');
+  return revised;
+}
+
+function parseScriptOptimization(content, { script, draft }) {
+  const parsed = parseTextObject(content, '文本模型未返回可解析的剧本优化结果，请检查调用记录并重试。');
+  const reply = stringValue(parsed.reply);
+  if (!reply || (parsed.script != null && typeof parsed.script !== 'string')) throw new Error('文本模型返回的剧本优化结果无效。');
+  if (parsed.edits != null) {
+    if (parsed.script || !['script', 'draft'].includes(parsed.base)) {
+      throw new Error('文本模型返回的局部改稿格式无效。');
+    }
+    return { reply, script: applyScriptEdits(parsed.base === 'draft' ? draft : script, parsed.edits) };
+  }
+  return { reply, script: stringValue(parsed.script) || undefined };
 }
 
 function stringValue(input) {
@@ -149,39 +224,137 @@ function retryableQuery(error) {
     error.cause?.name === 'TimeoutError';
 }
 
-async function pollTask({ vendor, get, state, value, interval = 5_000, timeout = pendingFor }) {
+export function retryAfterMs(error) {
+  const value = error?.retryAfter ?? error?.cause?.retryAfter;
+  if (value == null) return undefined;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(seconds * 1000, 60_000);
+  const date = Date.parse(value);
+  if (Number.isFinite(date)) return Math.min(Math.max(0, date - Date.now()), 60_000);
+  return undefined;
+}
+
+export function classifyProviderError(error) {
+  const status = Number(error?.status ?? error?.cause?.status) || 0;
+  const code = String(error?.providerCode ?? error?.cause?.providerCode ?? '').toLowerCase();
+  const message = String(error?.message || '');
+  const detail = `${code} ${message}`;
+  if (status === 402 || /(insufficient[_\s-]*quota|quota[_\s-]*(exceed|exhausted|limit)|insufficient[_\s-]*(balance|credit)|balance[_\s-]*insufficient|billing|payment[_\s-]*required|额度不足|余额不足|欠费|额度已用尽|额度用完)/i.test(detail)) {
+    return { kind: 'quota', retryable: false };
+  }
+  if (status === 401 || (status === 403 && /(unauthor|invalid[_\s-]*key|api[_\s-]*key|forbidden|permission|鉴权|认证|密钥|无权限)/i.test(detail))) {
+    return { kind: 'auth', retryable: false };
+  }
+  if (status === 429 || /(rate[_\s-]*limit|too[_\s-]*many[_\s-]*requests|限流|请求过于频繁|频率限制)/i.test(detail)) {
+    return { kind: 'rate_limit', retryable: true };
+  }
+  if (status === 408 || status >= 500 || /(timeout|timed[_\s-]*out|econnreset|socket hang up|network|fetch failed|连接超时|服务不可用)/i.test(detail)) {
+    return { kind: 'transient', retryable: true };
+  }
+  return { kind: 'unknown', retryable: false };
+}
+
+export async function pollTask({ vendor, get, state, value, interval = 8_000, maxInterval = 30_000, timeout = pendingFor, sleep = wait }) {
   const deadline = Date.now() + timeout;
-  let delay = interval;
+  let delay = Math.min(interval, maxInterval);
   while (Date.now() < deadline) {
     let response;
     try {
       response = await get();
     } catch (error) {
       if (!retryableQuery(error)) throw error;
-      await wait(Math.min(delay, Math.max(0, deadline - Date.now())));
-      delay = Math.min(delay * 2, 60_000);
+      const pause = Math.min(retryAfterMs(error) ?? delay, Math.max(0, deadline - Date.now()));
+      if (pause > 0) await sleep(pause);
+      delay = Math.min(Math.ceil(delay * 2), 60_000);
       continue;
     }
-    delay = interval;
-    const status = String(state(response)).toLowerCase();
+    const taskStatus = response && typeof response === 'object' && !Array.isArray(response) ? state(response) : undefined;
+    if (typeof taskStatus !== 'string' || !taskStatus.trim()) {
+      throw new Error(`${vendor} 的任务查询响应缺少有效状态，请检查模型调用记录`);
+    }
+    const status = taskStatus.trim().toLowerCase();
     if (successfulStatuses.has(status)) return value(response);
     if (failedStatuses.has(status)) throw taskError(response, vendor);
-    await wait(interval);
+    // 长任务逐步拉长轮询间隔，避免固定高频轮询触发上游限流。
+    const pause = Math.min(delay, Math.max(0, deadline - Date.now()));
+    if (pause > 0) await sleep(pause);
+    delay = Math.min(Math.ceil(delay * 1.5), maxInterval);
   }
   throw new Error(`${vendor} 的任务仍未完成，请在调用记录查看上游任务 ID`);
 }
 
-async function chatCompletion({ model, prompt, input, request, base, headers, config }) {
+async function chatCompletion({ model, textTask, request, base, headers, config }) {
   const body = {
     model,
     messages: [
-      { role: config.id === 'openai' ? 'developer' : 'system', content: STORYBOARD_SYSTEM },
-      { role: 'user', content: storyboardInput(prompt, input) },
+      { role: config.id === 'openai' ? 'developer' : 'system', content: textTask.system },
+      ...textTask.messages,
     ],
     ...config.chatOptions,
   };
-  const result = await json(request, `${base}/chat/completions`, headers, body);
-  return parseStoryboard(result?.choices?.[0]?.message?.content);
+  return completeTextJson(textTask, async messages => {
+    const next = { ...body, messages: [{ ...body.messages[0], content: textSystem(textTask, messages) }, ...messages] };
+    // JSON mode requires a fresh root object, which conflicts with a suffix.
+    if (messages !== textTask.messages) delete next.response_format;
+    const result = await json(request, `${base}/chat/completions`, headers, next);
+    return { content: result?.choices?.[0]?.message?.content, limited: result?.choices?.[0]?.finish_reason === 'length' };
+  });
+}
+
+function responseText(content) {
+  return typeof content === 'string' ? content : Array.isArray(content)
+    ? content.map(part => typeof part?.text === 'string' ? part.text : '').join('') : '';
+}
+
+function textSystem(task, messages) {
+  return messages === task.messages ? task.system : `${task.system}\n当前请求是上条 JSON 的后缀续传。上述“返回 JSON 对象”要求由多次回复拼接后满足；本次只返回尚缺的原始字符后缀，不返回新的对象、代码围栏或解释，不重复已输出字符。`;
+}
+
+function unfinishedObject(content) {
+  // Follow outer values just as parseTextObject does. A prose preamble or an
+  // earlier complete example must not hide the final unfinished root object.
+  for (let start = 0; start < content.length; start++) {
+    if (!['{', '['].includes(content[start])) continue;
+    const stack = [];
+    let quoted = false, escaped = false;
+    for (let end = start; end < content.length; end++) {
+      const char = content[end];
+      if (quoted) {
+        if (escaped) escaped = false;
+        else if (char === '\\') escaped = true;
+        else if (char === '"') quoted = false;
+      } else if (char === '"') quoted = true;
+      else if (char === '{' || char === '[') stack.push(char);
+      else if (char === '}' || char === ']') {
+        if (stack.pop() !== (char === '}' ? '{' : '[')) return false;
+        if (!stack.length) { start = end; break; }
+      }
+      if (end === content.length - 1) return /^\{\s*(?:"|$)/u.test(content.slice(start));
+    }
+  }
+  return false;
+}
+
+async function completeTextJson(task, send) {
+  let messages = task.messages, content = '', previous = '';
+  let limited = false;
+  for (let attempt = 0; ; attempt++) {
+    const response = await send(messages);
+    const chunk = responseText(response.content);
+    // Some gateways resend the accumulated prefix instead of only the suffix.
+    if (attempt && (!chunk || chunk === previous || chunk === content)) break;
+    content = attempt && chunk.startsWith(content) ? chunk : content + chunk;
+    previous = chunk;
+    limited = response.limited;
+    if (!task.continueJson || !unfinishedObject(content)) break;
+    if (attempt >= 4 || content.length >= 512_000) break;
+    messages = [...task.messages, { role: 'assistant', content }, { role: 'user', content:
+      '上条 JSON 对象尚未完成。请从最后一个字符之后原样续写剩余内容，只输出缺少的后缀；不要重头生成、重复前文、添加说明或代码围栏。即使停在字符串、转义或字段名中间，也要接着完成。保留全部原文内容和当前阶段结构，不得用省略、总结或提前闭合来跳过剩余内容。' }];
+  }
+  if (task.continueJson && (limited || unfinishedObject(content))) {
+    throw new PlanningOutputError(task.outputStage, `${PLANNING_STAGES[task.outputStage]}阶段输出被截断，未取得完整有效 JSON；请检查调用记录中的输出上限与续写响应。`, content, 'truncated_json');
+  }
+  return task.parse(content);
 }
 
 async function agnesImage({ model, prompt, input, request, base, headers }) {
@@ -189,9 +362,10 @@ async function agnesImage({ model, prompt, input, request, base, headers }) {
   const result = await json(request, `${base}/images/generations`, headers, {
     model,
     prompt,
-    size: '1K',
+    size: input.imageSize || '1K',
     ratio: aspect,
-    extra_body: { response_format: 'url' },
+    extra_body: { response_format: 'url',
+      ...(supportsImageReferences('agnes', model) && input.referenceImages?.length && { image: input.referenceImages }) },
   });
   return imageResult(result?.data?.[0]);
 }
@@ -210,8 +384,7 @@ async function agnesVideo({ model, prompt, input, request, base, headers }) {
     mode: imageUrl ? 'keyframe' : 'text',
     seconds: String(seconds),
     size: '720P',
-    aspect_ratio: input.aspect || '16:9',
-    ...(imageUrl && { first_frame: imageUrl }),
+    ...(imageUrl ? { first_frame: imageUrl } : { aspect_ratio: input.aspect }),
   });
   if (task?.status === 'failed') throw taskError(task, 'Agnes');
   if (task?.url) return mediaResult(task.url, 'video', task.seconds || seconds);
@@ -220,10 +393,39 @@ async function agnesVideo({ model, prompt, input, request, base, headers }) {
   statusURL.search = new URLSearchParams({ video_id: task.video_id, model_name: model }).toString();
   return pollTask({
     vendor: 'Agnes',
-    ...(textOnly && { timeout: 60 * 60_000, interval: 10_000 }),
+    interval: 8_000,
+    maxInterval: 30_000,
+    ...(textOnly && { timeout: 60 * 60_000, interval: 10_000, maxInterval: 45_000 }),
     get: () => json(request, statusURL.href, headers),
     state: response => response.status,
     value: response => mediaResult(response.url, 'video', response.seconds || seconds),
+  });
+}
+
+async function grsaiVideo({ model, prompt, input, request, base, headers }) {
+  const vendor = 'Grsai';
+  const firstFrame = remoteImage(input) || parseImageData(input)?.data;
+  if (input.imageUrl && !firstFrame) throw new Error('Grsai 无法读取首帧图片，请重新生成分镜图');
+  const isMinimaxH3 = model === 'minimax-h3';
+  const duration = isMinimaxH3 ? durationWithin(input.duration, 1, 15) : durationWithin(input.duration, 4, 12);
+  const aspectRatio = isMinimaxH3 ? (portrait(input.aspect) ? 'portrait' : 'landscape') : input.aspect;
+  const resolution = isMinimaxH3 ? '480p' : '720p';
+  const task = await json(request, `${base}/v1/api/generate`, headers, {
+    model, prompt, duration, aspectRatio, resolution, replyType: 'async',
+    ...(firstFrame && (isMinimaxH3 ? { images: [firstFrame] } : { firstFrame })),
+  });
+  const status = String(task?.status).toLowerCase();
+  if (failedStatuses.has(status) || task?.error) throw taskError(task, vendor);
+  const value = response => mediaResult(response.results?.[0]?.url, 'video', response.usage?.duration || duration);
+  if (successfulStatuses.has(status)) return value(task);
+  const id = requireId(task?.id, vendor);
+  return pollTask({
+    vendor,
+    interval: 10_000,
+    maxInterval: 30_000,
+    get: () => json(request, `${base}/v1/api/result?id=${id}`, headers),
+    state: response => response.status,
+    value,
   });
 }
 
@@ -257,23 +459,28 @@ async function compatibleVideo({ model, prompt, input, request, base, headers })
   return pollTask({ vendor: '兼容网关', get: () => json(request, taskURL, headers), state: response => response.status, value });
 }
 
-async function anthropicPlan({ model, prompt, input, request, base, headers }) {
-  const result = await json(request, `${base}/messages`, headers, {
-    model,
-    max_tokens: 16_384,
-    system: STORYBOARD_SYSTEM,
-    messages: [{ role: 'user', content: storyboardInput(prompt, input) }],
+async function anthropicPlan({ model, textTask, request, base, headers }) {
+  return completeTextJson(textTask, async messages => {
+    const result = await json(request, `${base}/messages`, headers, {
+      model,
+      max_tokens: 16_384,
+      system: textSystem(textTask, messages),
+      messages,
+    });
+    return { content: Array.isArray(result?.content) ? result.content.filter(part => part?.type === 'text') : undefined, limited: result?.stop_reason === 'max_tokens' };
   });
-  return parseStoryboard(result?.content?.filter(part => part.type === 'text'));
 }
 
-async function geminiPlan({ model, prompt, input, request, base, headers }) {
-  const result = await json(request, `${base}/models/${encodeURIComponent(model)}:generateContent`, headers, {
-    systemInstruction: { parts: [{ text: STORYBOARD_SYSTEM }] },
-    contents: [{ role: 'user', parts: [{ text: storyboardInput(prompt, input) }] }],
-    generationConfig: { responseMimeType: 'application/json' },
+async function geminiPlan({ model, textTask, request, base, headers }) {
+  return completeTextJson(textTask, async messages => {
+    const result = await json(request, `${base}/models/${encodeURIComponent(model)}:generateContent`, headers, {
+      systemInstruction: { parts: [{ text: textSystem(textTask, messages) }] },
+      contents: messages.map(({ role, content }) => ({ role: role === 'assistant' ? 'model' : role, parts: [{ text: content }] })),
+      generationConfig: messages === textTask.messages ? { responseMimeType: 'application/json' } : {},
+    });
+    const parts = result?.candidates?.[0]?.content?.parts;
+    return { content: Array.isArray(parts) ? parts.filter(part => part && !part.thought) : undefined, limited: result?.candidates?.[0]?.finishReason === 'MAX_TOKENS' };
   });
-  return parseStoryboard(result?.candidates?.[0]?.content?.parts?.filter(part => !part.thought));
 }
 
 async function geminiImage({ model, prompt, input, request, base, headers }) {
@@ -510,12 +717,27 @@ function planProvider(id, name, key, base, model, chatOptions) {
   return { id, name, key, base, defaults: { plan: model }, methods: { plan: chatCompletion }, chatOptions };
 }
 
+const agnesEndpoints = [
+  { label: '国际站', url: 'https://apihub.agnes-ai.com/v1' },
+  { label: '国内站', url: 'https://api.agnes-ai.cn/v1' },
+];
+
+const grsaiEndpoints = [
+  { label: '国内节点', url: 'https://grsai.dakka.com.cn' },
+  { label: '全球节点', url: 'https://grsaiapi.com' },
+];
+
 const providers = [
   {
-    id: 'agnes', name: 'Agnes AI', key: 'AGNES_API_KEY', base: 'https://apihub.agnes-ai.com/v1', baseEnv: 'AGNES_BASE_URL',
-    defaults: { plan: DEFAULT_MODELS.plan.model, image: DEFAULT_MODELS.image.model, video: DEFAULT_MODELS.video.model },
+    id: 'agnes', name: 'Agnes AI', key: 'AGNES_API_KEY', base: agnesEndpoints[0].url, baseEnv: 'AGNES_BASE_URL', endpoints: agnesEndpoints,
+    defaults: { plan: DEFAULT_MODELS.plan.model, image: DEFAULT_MODELS.image.model, video: 'agnes-video-2.5' },
     methods: { plan: chatCompletion, image: agnesImage, video: agnesVideo },
-    chatOptions: { max_tokens: 16_384 },
+    chatOptions: { max_tokens: 16_384, response_format: { type: 'json_object' } },
+  },
+  {
+    id: 'grsai', name: 'Grsai · Agnes Video', key: 'GRSAI_API_KEY',
+    base: grsaiEndpoints[0].url, baseEnv: 'GRSAI_BASE_URL', endpoints: grsaiEndpoints,
+    defaults: { video: DEFAULT_MODELS.video.model }, methods: { video: grsaiVideo },
   },
   {
     id: 'openai', name: 'OpenAI', key: 'OPENAI_API_KEY', base: 'https://api.openai.com/v1',
@@ -578,26 +800,47 @@ const providers = [
 ];
 
 export function listProviders() {
-  return providers.map(({ id, name, key, baseEnv, base, optionalKey, defaults, methods }) => ({
+  return providers.map(({ id, name, key, baseEnv, base, optionalKey, defaults, methods, endpoints }) => ({
     id, name, types: Object.keys(methods), defaults: { ...defaults },
     configured: Boolean((optionalKey || envValue(key)) && (base || envValue(baseEnv))),
     keyEnv: key, baseEnv,
+    ...(endpoints && { endpoints, endpoint: endpoints.find(({ url }) => url === (envValue(baseEnv) || base).replace(/\/+$/, ''))?.url }),
   }));
 }
 
-export async function generate({ type, provider, model, prompt, input = {}, request }) {
-  const selected = DEFAULT_MODELS[type];
+export async function generate({ type, provider, model, prompt, input = {}, request, onPlanningUpdate }) {
+  const optimization = type === 'script-optimization';
+  const modelType = optimization ? 'plan' : type;
+  const selected = DEFAULT_MODELS[modelType];
   if (!selected) throw new Error(`未知生成类型：${type}`);
   const config = providers.find(item => item.id === (provider || selected.provider));
-  if (!config || !Object.hasOwn(config.methods, type)) throw new Error('此渠道不支持当前节点类型');
+  if (!config || !Object.hasOwn(config.methods, modelType)) throw new Error('此渠道不支持当前节点类型');
   const key = envValue(config.key);
   if (!key && !config.optionalKey) throw new Error(`请在 .env 中填写 ${config.key} 并重启本地服务`);
-  const chosenModel = stringValue(model) || config.defaults[type];
+  const chosenModel = stringValue(model) || config.defaults[modelType];
   if (!chosenModel || chosenModel.length > 256) throw new Error('请填写有效的模型 ID');
+  if (type === 'video' && input.requireFirstFrame && (!input.imageUrl
+    || (config.id === 'agnes' && chosenModel === 'agnes-video-3.0-preview')
+    || (config.id === 'dashscope' && chosenModel.includes('-t2v'))
+    || (config.id === 'fal' && chosenModel.endsWith('/text-to-video')))) {
+    throw new Error('此分镜视频需要使用分镜图作为首帧，请选择图生视频模型并确认分镜图可用。');
+  }
   const headers = config.auth ? config.auth(key) : key ? { Authorization: `Bearer ${key}` } : {};
-  return config.methods[type]({
-    model: chosenModel, prompt: stringValue(prompt),
-    input: { ...input, aspect: ratios.has(input.aspect) ? input.aspect : '16:9' },
-    request, headers, base: baseURL(config), config,
-  });
+  const context = { model: chosenModel, prompt: stringValue(prompt),
+    input: { ...input, aspect: ratios.has(input.aspect) ? input.aspect : '16:9' }, request, headers, base: baseURL(config), config };
+  if (modelType === 'plan' && !optimization) {
+    return planScreenplay({ input, prompt: context.prompt, provider: config.id, model: chosenModel, onUpdate: onPlanningUpdate,
+      complete: (stage, system, content) => config.methods.plan({ ...context,
+        textTask: { system: system || STORYBOARD_SYSTEM, messages: [{ role: 'user', content }], continueJson: true, outputStage: stage === 'verification' ? 'review' : stage,
+          parse: value => {
+            const outputStage = stage === 'verification' ? 'review' : stage;
+            const message = `${stage === 'verification' ? '校验复核' : PLANNING_STAGES[stage]}（${stage}）阶段未返回有效 JSON，请检查调用记录。`;
+            try { return parseTextObject(value, message, { sceneArray: stage === 'storyboard' && JSON.parse(content).storyboardTask === 'scene' }); }
+            catch { throw new PlanningOutputError(outputStage, message, value, 'invalid_json'); }
+          } } }),
+    });
+  }
+  if (optimization) context.textTask = { system: SCRIPT_OPTIMIZATION_SYSTEM, messages: scriptOptimizationMessages(context.input),
+    parse: content => parseScriptOptimization(content, context.input) };
+  return config.methods[modelType](context);
 }

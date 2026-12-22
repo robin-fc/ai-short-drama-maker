@@ -8,12 +8,17 @@ import path from 'node:path';
 const MEDIA_LIMIT = 150 * 1024 * 1024;
 const secret = /^(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|api[_-]?key|access[_-]?token|token|key|secret|password|signature|sig|x-goog-api-key|x-amz-signature)$/i;
 const hidden = '[已隐藏]';
-const privateNetworks = new BlockList();
+const privateIpv4Networks = new BlockList();
+const privateIpv6Networks = new BlockList();
 for (const [network, prefix] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.168.0.0', 16], ['224.0.0.0', 4], ['240.0.0.0', 4]]) {
-  privateNetworks.addSubnet(network, prefix, 'ipv4');
+  privateIpv4Networks.addSubnet(network, prefix, 'ipv4');
 }
 for (const [network, prefix] of [['::', 128], ['::1', 128], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8], ['::ffff:0:0', 96], ['64:ff9b::', 96]]) {
-  privateNetworks.addSubnet(network, prefix, 'ipv6');
+  privateIpv6Networks.addSubnet(network, prefix, 'ipv6');
+}
+
+function isPrivateAddress(address, family) {
+  return family === 4 ? privateIpv4Networks.check(address, 'ipv4') : privateIpv6Networks.check(address, 'ipv6');
 }
 
 function scrubUrl(value) {
@@ -78,15 +83,19 @@ export function createTransport(meta, save) {
         log.usage = scrub(payload?.usage || payload?.usageMetadata);
       }
       if (!response.ok) {
-        const message = payload?.error?.message || payload?.message || payload?.error?.code;
-        throw new Error(`模型服务返回 HTTP ${response.status}${typeof message === 'string' ? ` · ${scrub(message).slice(0, 300)}` : ''}`);
+        const detail = payload?.error;
+        const message = typeof detail === 'string' ? detail : detail?.message || payload?.message || detail?.code;
+        const failure = new Error(`模型服务返回 HTTP ${response.status}${typeof message === 'string' ? ` · ${scrub(message).slice(0, 300)}` : ''}`);
+        failure.retryAfter = response.headers.get('retry-after') || undefined;
+        failure.providerCode = payload?.code || detail?.code;
+        throw failure;
       }
       log.status = 'success';
       return payload;
     } catch (error) {
       log.status = 'error';
       log.error = scrub(error.message);
-      throw Object.assign(new Error(log.error, { cause: error }), { status: log.httpStatus });
+      throw Object.assign(new Error(log.error, { cause: error }), { status: log.httpStatus, retryAfter: error.retryAfter, providerCode: error.providerCode });
     } finally {
       log.durationMs = Date.now() - start;
       await save(log);
@@ -97,7 +106,7 @@ export function createTransport(meta, save) {
 function publicLookup(hostname, options, done) {
   lookup(hostname, { ...options, all: true }, (error, addresses) => {
     if (error) return done(error);
-    const safe = addresses.filter(({ address, family }) => !privateNetworks.check(address, `ipv${family}`));
+    const safe = addresses.filter(({ address, family }) => !isPrivateAddress(address, family));
     if (!safe.length) return done(new Error('模型媒体地址未解析到公开网络。'));
     if (options.all) return done(null, safe);
     done(null, safe[0].address, safe[0].family);
@@ -109,7 +118,7 @@ function download(url, headers, depth = 0) {
     const location = new URL(url);
     const hostname = location.hostname.replace(/^\[|\]$/g, '');
     const family = isIP(hostname);
-    if (location.protocol !== 'https:' || location.username || location.password || depth > 4 || (family && privateNetworks.check(hostname, `ipv${family}`))) {
+    if (location.protocol !== 'https:' || location.username || location.password || depth > 4 || (family && isPrivateAddress(hostname, family))) {
       return reject(new Error('模型返回了无法下载的媒体地址。'));
     }
     const controller = new AbortController();

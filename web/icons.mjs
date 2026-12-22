@@ -1,4 +1,5 @@
 const paths = {
+  trash: '<path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/>',
   brand: '<path d="m5 5 14 0 0 14-14 0zM5 9h14M8 5l3 4m3-4 3 4m-6 3 4 2.5-4 2.5z"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
   chevrons: '<path d="m9 9 3-3 3 3m-6 6 3 3 3-3"/>',
@@ -23,6 +24,11 @@ const paths = {
   download: '<path d="M12 4v11m-4-4 4 4 4-4M4 16v4h16v-4"/>',
   panels: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M9 5v14"/>',
   chevron: '<path d="m9 6 6 6-6 6"/>',
+  book: '<path d="M12 6a7 7 0 0 0-5-2H3v15h4a7 7 0 0 1 5 2 7 7 0 0 1 5-2h4V4h-4a7 7 0 0 0-5 2Zm0 0v15"/>',
+  chat: '<path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H9l-5 2 1.5-4.5A7.5 7.5 0 1 1 20 11.5ZM9 11h.01m3.5 0h.01m3.5 0h.01"/>',
+  edit: '<path d="m13.5 6.5 4 4M4 20l4.5-1 12-12-3.5-3.5-12 12L4 20Z"/>',
+  spark: '<path d="M11 3c.8 4.3 2.7 6.2 7 7-4.3.8-6.2 2.7-7 7-.8-4.3-2.7-6.2-7-7 4.3-.8 6.2-2.7 7-7Zm7 12v6m-3-3h6"/>',
+  send: '<path d="M12 19V5m-5 5 5-5 5 5"/>',
 };
 
 export function icon(name) {
