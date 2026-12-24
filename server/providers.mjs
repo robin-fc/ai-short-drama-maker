@@ -1,11 +1,12 @@
 import { setTimeout as wait } from 'node:timers/promises';
 import { STORYBOARD_SYSTEM } from './storyboard.mjs';
 import { planScreenplay, PlanningOutputError, PLANNING_STAGES } from './planning.mjs';
+import { comfyVideo, H3_MODEL } from './comfyui.mjs';
 
 export const DEFAULT_MODELS = Object.freeze({
   plan: Object.freeze({ provider: 'agnes', model: 'agnes-3.0-flash' }),
   image: Object.freeze({ provider: 'agnes', model: 'agnes-image-2.5-flash' }),
-  video: Object.freeze({ provider: 'grsai', model: 'wan-3.0' }),
+  video: Object.freeze({ provider: 'comfyui', model: H3_MODEL }),
 });
 
 export function supportsImageReferences(provider, model) {
@@ -239,6 +240,10 @@ export function classifyProviderError(error) {
   const code = String(error?.providerCode ?? error?.cause?.providerCode ?? '').toLowerCase();
   const message = String(error?.message || '');
   const detail = `${code} ${message}`;
+  if (/(content[_\s-]*policy[_\s-]*violation|content[_\s-]*filter|responsible[_\s-]*ai[_\s-]*policy[_\s-]*violation|safety[_\s-]*(violation|blocked)|内容审核未通过|内容政策违规)/i.test(detail)) {
+    return { kind: 'content_policy', retryable: false };
+  }
+  if (error?.retryable === false) return { kind: 'unknown', retryable: false };
   if (status === 402 || /(insufficient[_\s-]*quota|quota[_\s-]*(exceed|exhausted|limit)|insufficient[_\s-]*(balance|credit)|balance[_\s-]*insufficient|billing|payment[_\s-]*required|额度不足|余额不足|欠费|额度已用尽|额度用完)/i.test(detail)) {
     return { kind: 'quota', retryable: false };
   }
@@ -254,7 +259,7 @@ export function classifyProviderError(error) {
   return { kind: 'unknown', retryable: false };
 }
 
-export async function pollTask({ vendor, get, state, value, interval = 8_000, maxInterval = 30_000, timeout = pendingFor, sleep = wait }) {
+export async function pollTask({ vendor, get, state, value, interval = 3 * 60_000, maxInterval = interval, timeout = pendingFor, sleep = wait }) {
   const deadline = Date.now() + timeout;
   let delay = Math.min(interval, maxInterval);
   while (Date.now() < deadline) {
@@ -263,9 +268,9 @@ export async function pollTask({ vendor, get, state, value, interval = 8_000, ma
       response = await get();
     } catch (error) {
       if (!retryableQuery(error)) throw error;
-      const pause = Math.min(retryAfterMs(error) ?? delay, Math.max(0, deadline - Date.now()));
+      const pause = Math.min(Math.max(retryAfterMs(error) ?? delay, interval), Math.max(0, deadline - Date.now()));
       if (pause > 0) await sleep(pause);
-      delay = Math.min(Math.ceil(delay * 2), 60_000);
+      delay = Math.min(Math.ceil(delay * 2), Math.max(interval, 60_000));
       continue;
     }
     const taskStatus = response && typeof response === 'object' && !Array.isArray(response) ? state(response) : undefined;
@@ -275,7 +280,7 @@ export async function pollTask({ vendor, get, state, value, interval = 8_000, ma
     const status = taskStatus.trim().toLowerCase();
     if (successfulStatuses.has(status)) return value(response);
     if (failedStatuses.has(status)) throw taskError(response, vendor);
-    // 长任务逐步拉长轮询间隔，避免固定高频轮询触发上游限流。
+    // 默认每三分钟查询一次；自定义间隔时仍保留逐步退避。
     const pause = Math.min(delay, Math.max(0, deadline - Date.now()));
     if (pause > 0) await sleep(pause);
     delay = Math.min(Math.ceil(delay * 1.5), maxInterval);
@@ -393,9 +398,7 @@ async function agnesVideo({ model, prompt, input, request, base, headers }) {
   statusURL.search = new URLSearchParams({ video_id: task.video_id, model_name: model }).toString();
   return pollTask({
     vendor: 'Agnes',
-    interval: 8_000,
-    maxInterval: 30_000,
-    ...(textOnly && { timeout: 60 * 60_000, interval: 10_000, maxInterval: 45_000 }),
+    ...(textOnly && { timeout: 60 * 60_000 }),
     get: () => json(request, statusURL.href, headers),
     state: response => response.status,
     value: response => mediaResult(response.url, 'video', response.seconds || seconds),
@@ -421,8 +424,6 @@ async function grsaiVideo({ model, prompt, input, request, base, headers }) {
   const id = requireId(task?.id, vendor);
   return pollTask({
     vendor,
-    interval: 10_000,
-    maxInterval: 30_000,
     get: () => json(request, `${base}/v1/api/result?id=${id}`, headers),
     state: response => response.status,
     value,
@@ -729,15 +730,20 @@ const grsaiEndpoints = [
 
 const providers = [
   {
+    id: 'comfyui', name: '本地 ComfyUI · MiniMax H3 / Wan2.2', optionalKey: true,
+    base: 'http://127.0.0.1:8188', baseEnv: 'COMFYUI_BASE_URL',
+    defaults: { video: H3_MODEL }, methods: { video: comfyVideo },
+  },
+  {
     id: 'agnes', name: 'Agnes AI', key: 'AGNES_API_KEY', base: agnesEndpoints[0].url, baseEnv: 'AGNES_BASE_URL', endpoints: agnesEndpoints,
     defaults: { plan: DEFAULT_MODELS.plan.model, image: DEFAULT_MODELS.image.model, video: 'agnes-video-2.5' },
     methods: { plan: chatCompletion, image: agnesImage, video: agnesVideo },
     chatOptions: { max_tokens: 16_384, response_format: { type: 'json_object' } },
   },
   {
-    id: 'grsai', name: 'Grsai · Agnes Video', key: 'GRSAI_API_KEY',
+    id: 'grsai', name: 'Grsai · 备用视频', key: 'GRSAI_API_KEY',
     base: grsaiEndpoints[0].url, baseEnv: 'GRSAI_BASE_URL', endpoints: grsaiEndpoints,
-    defaults: { video: DEFAULT_MODELS.video.model }, methods: { video: grsaiVideo },
+    defaults: { video: 'wan-3.0' }, methods: { video: grsaiVideo },
   },
   {
     id: 'openai', name: 'OpenAI', key: 'OPENAI_API_KEY', base: 'https://api.openai.com/v1',

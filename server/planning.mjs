@@ -1,7 +1,5 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { fieldRepairTargets, applyFieldUpdates } from './field-repair.mjs';
-import { STORYBOARD_SYSTEM } from './storyboard.mjs';
 import { generateSceneStoryboard, invalidateReviewedStoryboard } from './scene-storyboard.mjs';
 import { generateScenePerformance } from './scene-performance.mjs';
 
@@ -15,13 +13,16 @@ export const ADAPTATION_SYSTEM = [common,
   '创作目标：保留故事核心设定、重要人物关系、主题和用户明确要求保留的内容，在此基础上丰富冲突、动机、阻力、选择、铺垫与回收。允许合并重复梗概、删去排版说明、重写口语对白、补充合理事件、调整叙述顺序、安排冷开场或闪回；不是原文逐字转录。扩写必须有因果和人物动机，不靠无关事故或突然换人解决矛盾。用户明确要求忠实原文、保留台词或禁止某种改编时优先遵守。',
   '分集属于创作格式，不等于场次：用户未给出分集或要求多集时，默认创作为一个完整单集短片；不要因为换场景而自动拆成多集。用户明确分集时保留其要求。每集开场直接从有意义的异常、关系冲突或困境开始，不先用长段日常介绍热身；钩子通常是一句短对白或一两个短动作，不能把整集剧情摘要、长篇解释和全部反转都塞进 openingHooks.eventIds。',
   '场景也不等于章节：每个 scenes 项必须只包含同一地点、同一连续时间的事件；从车内切到医院、从病房到家中或明显跳时必须拆为新场景，不能将整集的多处地点塞进一个场景。反打和主观机位变化不拆地点。钩子的 promise 必须已经由所引用的开头事件具体呈现，不能用后面才发生的车牌查询、信件或反转来证明日常铺垫具有吸引力。',
-  '每集前 10 秒必须落地一个抓人开场：具体可见的异常、迫近的代价、人物困境、关系冲突或情感悬念，让观众有继续看的理由。不得用长背景介绍、空泛口号或“本剧很精彩”代替；不强制所有题材爆炸、尖叫或剧透结局。开场事件应短而明确，在真实表演时间内成立，不靠加速长台词凑十秒。后续剧情必须发展或回应开场的叙事承诺。',
+  '每集前 10 秒尽量呈现抓人开场，十秒仅为节奏建议，不作硬性验收或强制重写：具体可见的异常、迫近的代价、人物困境、关系冲突或情感悬念，让观众有继续看的理由。不得用长背景介绍、空泛口号或“本剧很精彩”代替；不强制所有题材爆炸、尖叫或剧透结局。开场事件应短而明确，在真实表演时间内成立，不靠加速长台词凑十秒。后续剧情必须发展或回应开场的叙事承诺。',
   '先形成 creativeBrief:{premise,centralConflict,characterArc,retainedElements,enhancements}。前三项为非空字符串，retainedElements 为保留的核心设定/用户要求字符串数组，enhancements 为本次扩写或重组的具体创作决定字符串数组（无须变更时可为空）。这是整体创作纲领，不为每行原文生成说明。',
   '完整结构：{summary,presentation,creativeBrief,openingHooks,characters,information,scenes}。presentation 为 scene/narrated/mixed。characters:[{id,name,relationship}]，必须登记所有实际发声者，包括明确安排的叙述者。不要返回 sourceUnits、sourceUnitIds、逐行 reason 或 additionReason。',
   'scenes:[{id,episode,locationId,timeId,title,setting,events:[{id,kind,speakerId,listenerId,text,intent}]}]。episode 为集名，无集次时自行组织；相同空间与时间复用 locationId/timeId。事件按最终播放顺序排列。kind 仅 dialogue/action/innerVoice/voiceover；所有 text 非空，intent 不能代替 text；action 写可见可演的内容。对白与真正的声音旁白必须引用 characters 中的 speakerId，现场交流填写 listenerId；没有说话人的 action 不需要 speakerId。字幕是可见 action，text 描述屏幕显示的内容，不得凭空把字幕变成旁白或引用未登记的 narrator。环境音效随 action 描述，不能伪造人物发声。',
-  'openingHooks:[{episode,eventIds,promise}]。每集恰好一个，episode 对应 scenes，eventIds 从该集第一个事件开始连续列出构成开场钩子的事件，promise 明确观众此时想知道什么以及后续如何发展或回应；不能把几十秒的铺垫全列为开场钩子。节拍和分镜将实际核对这些事件是否在十秒内完成。',
+  'openingHooks:[{episode,eventIds,promise}]。每集恰好一个，episode 对应 scenes，eventIds 从该集第一个事件开始连续列出构成开场钩子的事件，promise 明确观众此时想知道什么以及后续如何发展或回应；不能把几十秒的铺垫全列为开场钩子。节拍和分镜可估算开场耗时，超过十秒仅作为优化建议，不阻断规划。',
   '人物知道什么、信息何时向观众揭示，都按改编后的叙事设计明确记录。冷开场可以预示冲突，但不要意外泄露尚需保留的谜底；后续节拍与分镜必须忠实执行已经确定的改编，不得擅自再次改写。',
   'information:[{id,fact,knownBy,revealEventId}]，记录需要控制揭示时机的关键信息，knownBy 为人物 ID 数组；revealEventId 为观众首次获知信息的事件 ID。没有需要控制的信息时为空数组。每个 ID 稳定且唯一。',
+  '首次生成与任何修订始终返回同一完整改编对象：summary、presentation、creativeBrief、openingHooks、characters、information、scenes。不返回 updates、patches、字段值或仅含 events/openingHook 的局部对象。revisionFeedback 是待解决问题，revisionCandidate 与 failedRepair 是参考资料，不改变输出格式。修订应联动检查全部人物、事件和引用；允许补登记真实发声者、修正事件类型、拆分时空或重组开场，不能为了满足单一字段类型而冒用其他人物、删除真实对白或填 null。保留无关剧情和仍有效的 ID，需要调整事件时同步更新全部关联引用。',
+  '输出前整体核对人物关系、说话者与台词内容：亲属关系不能互相矛盾，闪回中的原说话者不能冒用在场亲属，出场很短或画外发声者也须登记。information 只记录改编中实际成立的事实，revealEventId 指向观众实际获知该事实的事件，不能把动作意图当作已揭示事实。',
+  '修订的事实依据始终是 source 与用户要求。revisionCandidate 可能包含未被逐项指出的人物关系、金额、说话人或信息揭示错误，不能把失败候选当作已批准事实继续沿用；先整体对照原稿纠正核心事实，再处理本次反馈。没有登记的真实角色应补登记，不以删除或改成无声字幕来规避原稿明确的发声。开场钩子应尽早成立一个具体冲突或悬念，十秒只是参考，不必把身份揭晓与证据等全部反转列入 eventIds；promise 只承诺已引用事件当下实际呈现的悬念。',
 ].join('\n');
 
 export const PERFORMANCE_SYSTEM = [common,
@@ -30,7 +31,7 @@ export const PERFORMANCE_SYSTEM = [common,
   '不要只写“愤怒”“自然交流”等标签。按关系与潜台词安排回避、犹豫、回头、倾听、停顿、反问、解释、肢体反应等必要过程；不机械地为每段戏加入这些行为。独处、空镜和无对白场景也可成立，reaction 可写环境变化或明确无外部回应。',
   '说话者与值得观察者可以不同，focus 可以是听者或物件。保留原本的开放结尾、紧张或悲剧，不把所有结尾改成大笑。喜剧、惊悚、悲剧等各自遵循信息铺垫、揭示和余韵。',
   '按对白长度、语速、动作与停顿估时，禁止全部默认四秒。不得用更快语速挤掉听者反应；一个长节拍后续可以拆成多个镜头。',
-  '执行 adaptation.openingHooks：每集从开头累计真实节拍时长，钩子事件须在第 10 秒之前完成；开场短而可演，不能在它之前插入慢铺垫。若无法在十秒完成，应回到改编调整事件，不得把长对白虚报为两秒。',
+  '执行 adaptation.openingHooks，按自然表演估时。十秒只作节奏建议，超时不回退改编，不机械压缩对白或动作，优先顺利完成改造与叙事完整。',
   '开场钩子事件单独组织短节拍，不与其后的长解释、过渡或结尾反应合成一个长节拍，以便准确估算前十秒；保留自然语速和必要反应。',
   '涉及移动、接触、交接或改变姿态时，action 交代原位置或姿态、动作如何发起、必要的移动或接触过程及落点；保持原事件，不把普通动作扩大为需要额外助跑、绕行或转场的复杂调度。未给出距离或障碍时不虚构数值，也不强制增加过渡节拍。',
 ].join('\n');
@@ -39,7 +40,7 @@ export const SEMANTIC_REVIEW_SYSTEM = [common,
   '当前阶段：独立语义校验。对照原文和导演要求，审查改编、表演节拍与分镜。不要因为 JSON 完整或提示词含有禁止词就判定正确。',
   '审查基准：source 是非结构化创作素材，creativeBrief 明确核心设定、保留项和扩写决定；用户导演要求优先。允许丰富合理情节、重写对白、合并重复资料和重组叙述，不按原文逐行覆盖、原句保留或原排列顺序判错。未经用户授权推翻核心人物关系/核心设定、违反明确保留要求、改编内部因果矛盾才应阻断。下游节拍与分镜必须忠于已确定的改编事件与对白。',
   '逐项核对人物动机、关系与冲突推进；扩写铺垫与回收；听见—理解—回应的因果；按改编设计的信息揭示；表演和对白时长；视角、入镜者、声音归属；首帧是否提前完成动作；空间、时间、状态连续性。字幕与音效不自动等于旁白，真正的叙述者必须有角色登记。',
-  '重点核对每集 openingHooks 在实际开场十秒内是否形成具体悬念、冲突或情绪牵引，后续是否发展或回应 promise。仅有字段、标签或空泛自评不算成立；不得通过虚报语速缩短表演。吸引力审美差异列建议，缺失具体事件、超时或承诺与剧情断裂给出具体证据与修订方向。',
+  '核对开场是否有具体悬念、冲突或情绪牵引，后续是否发展或回应 promise。十秒是创作参考，超过十秒、钩子显得慢或吸引力审美差异只列 warning，code 使用 late_opening_hook，不能因此阻断规划或要求重写。优先保持顺利改编与自然表演；只有明确的核心设定、因果或内容矛盾才可阻断。',
   '主观镜头中角色看向作为交流对象的镜头有叙事理由，不属于错误直视观众；背对、回避、接触、固定镜头或无对白不应被一律禁止。明确要求的旁白、内心独白、闪回、打破第四墙可以保留。不要要求所有作品使用同一种视角、节奏、镜头数或结尾。',
   '返回 {summary,issues:[{severity,stage,code,message,evidence,suggestion}]}。severity 仅 error/warning；stage 仅 adaptation/performance/storyboard。只报告有具体产物证据的问题，evidence 指明事件或镜头及冲突内容。违反核心设定、明确导演要求或叙事因果是 error；合理扩写、台词润色与审美替代方案不是阻断依据。完全通过时 issues:[]。不要直接改写产物。',
   '人物知识按每条事实及得知事件分别追踪；观察现象、知道原因、确认他人知情是不同的信息状态。追问、确认、追责或重新理解不等于首次得知。只有明确文本证明角色此前已知同一事实，才可认定首次得知的反应矛盾；不得为了审查推断改写已确定的改编对白。',
@@ -101,8 +102,47 @@ export class PlanningOutputError extends PlanningValidationError {
       this.message = `规划输出不完整：${message}`;
       this.issues[0].suggestion = '请检查模型输出上限与续写响应；保留原文和已完成阶段，重试当前阶段或选择支持更长输出的模型。';
     }
-    if (code === 'invalid_repair') this.issues[0].suggestion = '按 repairTargets 的 targetId 返回 updates，每个目标仅填写一次完整字段值，不生成路径或操作；上次修订整体未应用。';
+    if (code === 'invalid_repair') this.issues[0].suggestion = '修订与首次生成使用相同输出格式，返回当前阶段完整 JSON 对象；不要返回 updates、patches 或单个字段值。上次修订未应用。';
   }
+}
+
+// Timing is editorial advice, separate from blocking artifact validation.
+export function validateOpeningTiming({ adaptation, performance, storyboard }) {
+  const issues = [];
+  const beats = list(performance?.scenes).flatMap(scene => list(scene.beats));
+  const events = list(adaptation?.scenes).flatMap(scene => list(scene.events));
+  for (const hook of list(adaptation?.openingHooks)) {
+    const report = (stage, endTimes) => {
+      const end = Math.max(0, ...list(hook.eventIds).map(id => endTimes.get(id) || 0));
+      if (Number.isFinite(end) && end > 10) issues.push({ severity: 'warning', stage, code: 'late_opening_hook',
+        message: `开场钩子预计在第 ${end} 秒完成，可酌情精简`, evidence: hook.episode,
+        suggestion: '十秒仅为节奏建议，不阻断规划，不要求重写或压缩语速；优先保证剧情完整、自然表演和顺利改编。' });
+    };
+    if (performance) {
+      const sceneIds = new Set(list(adaptation.scenes).filter(scene => scene.episode === hook.episode).map(scene => scene.id));
+      const endTimes = new Map();
+      let elapsed = 0;
+      for (const scene of list(performance.scenes).filter(scene => sceneIds.has(scene.sceneId))) for (const beat of list(scene.beats)) {
+        elapsed += Number.isFinite(beat.duration) ? beat.duration : 0;
+        for (const id of list(beat.eventIds)) endTimes.set(id, elapsed);
+      }
+      report('performance', endTimes);
+    }
+    if (storyboard) {
+      const endTimes = new Map();
+      let elapsed = 0;
+      for (const scene of list(storyboard.episodes).filter(episode => episode.title === hook.episode).flatMap(episode => list(episode.scenes))) {
+        const end = elapsed + (Number.isFinite(scene.duration) ? scene.duration : 0);
+        for (const beatId of list(scene.shot?.beatIds)) for (const id of list(beats.find(beat => beat.id === beatId)?.eventIds)) {
+          if (events.find(event => event.id === id)?.kind === 'action') endTimes.set(id, end);
+        }
+        for (const speech of list(scene.shot?.speech)) endTimes.set(speech.eventId, Math.max(endTimes.get(speech.eventId) || 0, elapsed + speech.end));
+        elapsed = end;
+      }
+      report('storyboard', endTimes);
+    }
+  }
+  return issues;
 }
 
 // Validate authored artifacts and their dependencies, never the layout of input.
@@ -153,7 +193,7 @@ export function validatePlanning({ adaptation, performance, storyboard, checkOpe
   const episodes = [...new Set(dramaticScenes.map(scene => scene.episode))];
   const hooks = checkOpeningHooks ? list(adaptation.openingHooks) : [];
   if (checkOpeningHooks && (!records(adaptation.openingHooks) || hooks.length !== episodes.length || new Set(hooks.map(hook => hook?.episode)).size !== episodes.length)) {
-    issue('adaptation', 'missing_opening_hook', '每集需要一个前十秒开场钩子', 'openingHooks',
+    issue('adaptation', 'missing_opening_hook', '每集需要一个开场钩子说明', 'openingHooks',
       `openingHooks 必须恰好覆盖以下全部集次：${JSON.stringify(episodes)}。当前集次：${JSON.stringify(hooks.map(hook => hook?.episode))}。缺少的集次须各补一个从该集第一个事件开始的短钩子，并说明具体 promise。`);
   }
   for (const hook of hooks) {
@@ -188,17 +228,6 @@ export function validatePlanning({ adaptation, performance, storyboard, checkOpe
       if (!beat.eventIds.length) issue('performance', 'incomplete_beat', `节拍 ${beat.id} 缺少事件引用`, `${beatPath}/eventIds`);
       if (!Number.isFinite(beat.duration) || beat.duration <= 0) issue('performance', 'incomplete_beat', `节拍 ${beat.id} 缺少有效时长`, `${beatPath}/duration`);
     }
-  }
-  for (const hook of hooks) {
-    const sceneIds = new Set(dramaticScenes.filter(scene => scene.episode === hook?.episode).map(scene => scene.id));
-    const endTimes = new Map();
-    let elapsed = 0;
-    for (const scene of beatScenes.filter(scene => sceneIds.has(scene.sceneId))) for (const beat of scene.beats) {
-      elapsed += Number.isFinite(beat.duration) ? beat.duration : Infinity;
-      for (const eventId of beat.eventIds) endTimes.set(eventId, elapsed);
-    }
-    if (list(hook?.eventIds).some(id => (endTimes.get(id) ?? Infinity) > 10)) issue('performance', 'late_opening_hook', '开场钩子未在本集前十秒内完成', hook.episode,
-      '优先安排短而具体的冲突或异常；按实际表演和对白估时。需要重写开场时修订改编，不得靠虚报语速压缩时长。');
   }
   if (storyboard === undefined) return issues;
   const shapeStart = issues.length;
@@ -322,20 +351,6 @@ export function validatePlanning({ adaptation, performance, storyboard, checkOpe
         `当前数组=${JSON.stringify(scene.shot.reveals)}，问题信息 ID=${id}，对应揭示事件=${item?.revealEventId || '不存在'}。按实际揭示事件所在镜头修正信息引用及相关画面，不能改变剧情的揭示顺序；填写该数组的完整最终列表，由程序负责定位替换。`);
     }
   }
-  for (const hook of hooks) {
-    const endTimes = new Map();
-    let elapsed = 0;
-    for (const scene of list(storyboard.episodes).filter(episode => episode.title === hook?.episode).flatMap(episode => episode.scenes)) {
-      const end = elapsed + (Number.isFinite(scene.duration) ? scene.duration : Infinity);
-      for (const beatId of scene.shot.beatIds) for (const eventId of list(beats.find(beat => beat.id === beatId)?.eventIds)) {
-        if (events.find(event => event.id === eventId)?.kind === 'action') endTimes.set(eventId, end);
-      }
-      for (const speech of scene.shot.speech) endTimes.set(speech.eventId, Math.max(endTimes.get(speech.eventId) || 0, elapsed + speech.end));
-      elapsed = end;
-    }
-    if (list(hook?.eventIds).some(id => !Number.isFinite(endTimes.get(id)) || endTimes.get(id) > 10)) issue('storyboard', 'late_opening_hook', '分镜中的开场钩子未在本集前十秒内完成', hook.episode,
-      '按本集镜头累计时长及声音 end 核对开场事件；动作钩子关联的节拍镜头须在十秒内完成，不能在前面加入慢铺垫或把关键台词移到后镜。');
-  }
   return issues;
 }
 
@@ -344,7 +359,8 @@ export function parseSemanticReview(value) {
   for (const issue of value.issues) {
     if (!['error', 'warning'].includes(issue?.severity) || !stages.includes(issue.stage) || !text(issue.code) || !text(issue.message) || !text(issue.evidence)) throw new Error('语义校验问题缺少级别、阶段或具体证据。');
   }
-  return { summary: value.summary, issues: value.issues };
+  return { summary: value.summary, issues: value.issues.map(issue => ['late_opening_hook', 'opening_hook_needs_rewrite'].includes(issue.code)
+    ? { ...issue, severity: 'warning' } : issue) };
 }
 
 export function verifySemanticReview(review, verification, context) {
@@ -435,11 +451,8 @@ export async function planScreenplay({ input, prompt, provider, model, complete,
         storyboard: stage === 'storyboard' ? repairBase : undefined });
       stageContext.revisionFeedback = [...findings, ...list(state.feedback).filter(issue => diagnosticCodes.includes(issue.code) || !findings.some(finding => finding.code === issue.code && finding.evidence === issue.evidence))];
       stageContext.failedRepair = state.rejectedOutput.failedRepair;
-      stageContext.repairTargets = fieldRepairTargets(repairBase, findings);
-      if (stageContext.repairTargets.length) {
-        stageContext.repairMode = 'field-values';
-        system = `${system || STORYBOARD_SYSTEM}\n本次只填写程序给定的修订目标值，不重新生成完整产物。返回 {"updates":[{"targetId":"field_1","value":"修订后的完整字段值"}]}。每个 repairTargets.targetId 恰好返回一次，value 与其 valueType 类型一致。数组填写完整最终数组。程序负责定位和替换，禁止返回路径、补丁操作、删除指令或未提供的目标。保留人物身份、对白与剧情，只按目标的校验意见修订。failedRepair 整体未应用。`;
-      }
+      // Revisions use the same stage artifact as initial generation. A finding
+      // may require coordinated changes to characters, events and references.
     }
     if (stage === 'review') {
       // A new audit judges the artifacts, rather than repeating prior findings.
@@ -447,25 +460,7 @@ export async function planScreenplay({ input, prompt, provider, model, complete,
       stageContext.revisionCandidate = state.rejectedOutput?.stage === 'review' ? state.rejectedOutput : undefined;
     }
     try {
-      const openingIssues = list(state.feedback).filter(issue => issue.code === 'opening_hook_needs_rewrite');
-      if (stage === 'adaptation' && repairBase && openingIssues.length) {
-        // A timing failure is a creative opening task, not a request to shorten
-        // duration metadata or regenerate the entire story.
-        raw = structuredClone(repairBase);
-        for (const hook of raw.openingHooks.filter(hook => openingIssues.some(issue => issue.evidence === hook.episode))) {
-          const openingIds = hook.eventIds;
-          const openingEvents = raw.scenes.filter(scene => scene.episode === hook.episode).flatMap(scene => scene.events).filter(event => openingIds.includes(event.id));
-          const replacement = await complete('adaptation', '当前阶段：影视化改编。当前子任务：重写前十秒冷开场。只返回 {"events":[{"id":"原事件ID","kind":"dialogue或action或innerVoice或voiceover","speakerId":"实际发声角色ID","listenerId":"交流对象ID或省略","text":"简短的实际台词或可见动作","intent":"动机"}],"openingHook":{"episode":"输入集名","eventIds":["构成十秒钩子的开头事件ID"],"promise":"观众当下看见的悬念及后续发展"}}。原开场的真实表演已超时，必须重写，不能只是复制。保留输入全部事件ID和顺序、核心人物与故事事实，精炼这几个事件。严格保持输入 scene 的地点、时间与现场人物，不跳到其他场景，不新增与该地点不符的设施；优先将本场 nextEvents 的具体冲突前置为一句短对白，禁止用跨地点冷开场制造空间矛盾。钩子仅选从第一个事件开始的最短连续前缀，通常一个短事件即可。第一事件直接呈现具体冲突或异常，不先铺日常，不引用后续剧情冒充开场内容。实际发声者必须登记，action 不伪装声音台词。不要返回全剧，不修改时间数字。', JSON.stringify({ creativeBrief: raw.creativeBrief, characters: raw.characters,
-            scene: raw.scenes.filter(scene => scene.episode === hook.episode).map(scene => ({ id: scene.id, locationId: scene.locationId, timeId: scene.timeId, setting: scene.setting })).slice(0, 1),
-            episode: hook.episode, events: openingEvents, previousPromise: hook.promise, deadlineSeconds: 10,
-            nextEvents: raw.scenes.filter(scene => scene.episode === hook.episode).flatMap(scene => scene.events).slice(openingEvents.length, openingEvents.length + 3), directorNotes: input.directorNotes || '' }));
-          if (!record(replacement) || !records(replacement.events) || JSON.stringify(replacement.events.map(event => event.id)) !== JSON.stringify(openingIds)
-            || !record(replacement.openingHook) || replacement.openingHook.episode !== hook.episode) throw new PlanningOutputError('adaptation', '冷开场修订必须保留事件 ID 与顺序，并返回对应 openingHook', replacement);
-          const events = new Map(replacement.events.map(event => [event.id, event]));
-          for (const scene of raw.scenes) scene.events = scene.events.map(event => events.get(event.id) || event);
-          Object.assign(hook, replacement.openingHook);
-        }
-      } else raw = await complete(stage, system, JSON.stringify(stageContext));
+      raw = await complete(stage, system, JSON.stringify(stageContext));
     }
     catch (error) {
       if (error instanceof PlanningOutputError) {
@@ -474,14 +469,11 @@ export async function planScreenplay({ input, prompt, provider, model, complete,
       }
       throw error;
     }
-    if (repairBase && record(raw) && (Object.hasOwn(raw, 'updates') || Object.hasOwn(raw, 'patches'))) {
-      try { raw = applyFieldUpdates(repairBase, stageContext.repairTargets, raw.updates); }
-      catch (error) {
-        state.rejectedOutput = { stage, value: repairBase, failedRepair: raw };
-        const failure = new PlanningOutputError(stage, `字段值修订无效：${error.message}`, repairBase, 'invalid_repair');
-        failure.issues = [...stageContext.revisionFeedback.filter(issue => !['invalid_json', 'invalid_patch', 'invalid_repair', 'truncated_json'].includes(issue.code)), ...failure.issues];
-        throw failure;
-      }
+    if (stage !== 'review' && record(raw) && (Object.hasOwn(raw, 'updates') || Object.hasOwn(raw, 'patches'))) {
+      state.rejectedOutput = repairBase ? { stage, value: repairBase, failedRepair: raw } : { stage, value: raw };
+      const failure = new PlanningOutputError(stage, '修订须返回与首次生成相同的完整阶段对象，不接受字段补丁', raw, 'invalid_repair');
+      failure.issues = [...list(stageContext.revisionFeedback).filter(issue => !['invalid_json', 'invalid_patch', 'invalid_repair', 'truncated_json'].includes(issue.code)), ...failure.issues];
+      throw failure;
     }
     let result = stage === 'storyboard' ? normalizeStoryboard(raw) : raw;
     if (stage === 'review') {
@@ -505,18 +497,26 @@ export async function planScreenplay({ input, prompt, provider, model, complete,
           throw new PlanningOutputError(stage, error.message, state.rejectedOutput.value, 'invalid_verification');
         }
       }
+      for (const issue of validateOpeningTiming(state)) if (!result.issues.some(item => item.stage === issue.stage && item.code === issue.code && item.evidence === issue.evidence)) result.issues.push(issue);
     }
     if (stage !== 'review') {
       if (!record(result)) {
-        state.rejectedOutput = { stage, value: result };
-        throw new PlanningOutputError(stage, `${PLANNING_STAGES[stage]}没有返回有效对象`, result);
+        state.rejectedOutput = repairBase ? { stage, value: repairBase, failedRepair: result } : { stage, value: result };
+        const failure = new PlanningOutputError(stage, `${PLANNING_STAGES[stage]}没有返回有效对象`, result);
+        if (repairBase) failure.issues = [...list(stageContext.revisionFeedback).filter(issue =>
+          !['invalid_json', 'invalid_patch', 'invalid_repair', 'truncated_json'].includes(issue.code)), ...failure.issues];
+        throw failure;
       }
       const candidate = { ...state, [stage]: result };
       const local = validatePlanning({ script: input.script, adaptation: candidate.adaptation, performance: stage !== 'adaptation' ? candidate.performance : undefined, storyboard: stage === 'storyboard' ? candidate.storyboard : undefined });
       if (local.length) {
-        // Keep invalid output separate from accepted stages so repair can target exact fields.
-        state.rejectedOutput = { stage, value: result };
-        throw new PlanningValidationError(local);
+        // A malformed revision must not erase the creative problem that caused
+        // it, or replace the useful candidate with an empty/partial response.
+        state.rejectedOutput = repairBase ? { stage, value: repairBase, failedRepair: result } : { stage, value: result };
+        const previous = repairBase ? list(stageContext.revisionFeedback).filter(issue =>
+          !['invalid_json', 'invalid_patch', 'invalid_repair', 'truncated_json'].includes(issue.code)
+          && !local.some(current => current.code === issue.code && current.evidence === issue.evidence)) : [];
+        throw new PlanningValidationError([...previous, ...local]);
       }
     }
     state[stage] = result;
@@ -553,9 +553,10 @@ export async function planScreenplay({ input, prompt, provider, model, complete,
         state.status = 'rejected'; state.feedback = error.issues;
         state.repairFrom = allStages.find(stage => error.issues.some(issue => issue.stage === stage)) || target;
         await update();
-        // A content rejection needs the named upstream node, not another review
-        // of identical inputs. The repair control runs that dependency chain.
-        if (attempt === 1 || error.sceneRetryExhausted || error.issues.some(issue => issue.code === 'truncated_json') || target === 'review' && error.issues.some(issue => issue.stage !== 'review')) throw error;
+        // Upstream failures need their own node, rather than repeating a
+        // downstream request whose inputs cannot fix the reported problem.
+        if (attempt === 1 || error.sceneRetryExhausted || error.issues.some(issue => issue.code === 'truncated_json')
+          || error.issues.some(issue => allStages.indexOf(issue.stage) < allStages.indexOf(target))) throw error;
       }
     }
   }
@@ -567,7 +568,8 @@ export async function planScreenplay({ input, prompt, provider, model, complete,
       if (!state.storyboard) await run('storyboard');
       const local = validatePlanning({ script: input.script, adaptation: state.adaptation, performance: state.performance, storyboard: state.storyboard });
       const review = state.review || await run('review', SEMANTIC_REVIEW_SYSTEM);
-      parseSemanticReview(review);
+      review.issues = parseSemanticReview(review).issues;
+      for (const issue of validateOpeningTiming(state)) if (!review.issues.some(item => item.stage === issue.stage && item.code === issue.code && item.evidence === issue.evidence)) review.issues.push(issue);
       state.review = review;
       const errors = [...local, ...review.issues.filter(issue => issue.severity === 'error')];
       state.history = [...list(state.history), { summary: review.summary, issues: [...local, ...review.issues], ...(review.verification && { verification: review.verification }) }].slice(-4);

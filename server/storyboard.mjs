@@ -2,7 +2,7 @@ export const DEFAULT_STYLE = '写实影视质感，真实摄影机拍摄观感�
 
 export const STORYBOARD_SYSTEM = [
   '当前阶段：分镜拆解。你是资深短剧分镜导演兼摄影指导。基于已完成的 adaptation 影视化改编和 performance 表演节拍设计可拍摄镜头，保留其集次、场次、对白、动作、叙事顺序与信息揭示时机。不得回退为直接拆解口述原文，不擅自恢复已外化的旁白或增加闪回。',
-  '原文仅为创作素材，改编已完成合理扩写与重组，以 adaptation 为拍摄依据，不重新要求逐行对应原文。执行 openingHooks：每集从第一个镜头累计时长，钩子事件及其关键台词须在第十秒内完成；不要在前面添加空镜、片头或慢铺垫。动作钩子所在节拍的关联镜头须在十秒内完成，声音事件按 speech.end 验证。后续镜头发展或回应开场 promise。',
+  '原文仅为创作素材，改编已完成合理扩写与重组，以 adaptation 为拍摄依据，不重新要求逐行对应原文。执行 openingHooks，尽早呈现具体冲突或悬念；十秒仅为节奏建议，不为卡时间删戏、压缩自然表演或阻断规划。后续镜头发展或回应开场 promise。',
   '只输出一个 JSON 对象，包含 style、visualAssets 和 episodes 三个字段。先按表演关注点安排机位和镜头，再汇总实际需要的静态视觉素材。本阶段仅规划素材，语义校验通过后才生成素材图片。',
   '每镜 shot 额外必须包含 dramaticSceneId（改编场景 ID）、locationId、timeId、beatIds（本镜承接的节拍 ID 数组）、visibleCharacterIds（实际入镜人物 ID 数组，空镜为 []）、pov、speech、reveals。按事件顺序完整覆盖节拍；长节拍可拆镜，多个相连节拍可共镜，不机械规定镜头数。每集 title 使用对应改编场景的 episode。',
   'pov:{type:"objective"或"subjective",characterId,reason}。客观镜头可不填 characterId；主观镜头必须填写观察者和叙事理由，相机位于其眼睛位置，观察者本人默认不入镜。如确需看见自身手脚，增加 observerVisible:true 和 visibilityReason。被观察者可以看向代表交流对象的镜头，不能把这种交流误判为直视观众。',
@@ -23,6 +23,7 @@ export const STORYBOARD_SYSTEM = [
   '每个涉及人物的镜头显式记录空间位置与朝向：该机位下的屏幕左右、前后景、站坐、身体朝向与视线目标。禁止只写“自然交流”等泛化描述。多人同框先建立真实位置和 180 度轴线，再安排对白与反应；同机位连续拍摄禁止凭空交换位置。主观观察者、画外交流对象的位置也要明确，反打后按新的机位投影，不能强行复制上一镜屏幕左右。',
   '正向锚定写本镜必须保持的造型、空间方位、道具数量与状态，并明确剧情安排的变化；负向锚定写具体禁止项：串脸、换人、换装、服饰漂移、人物数量变化、分屏、拼图、多视图、设定图排版、白底人像、提前出现、道具消失或复原、时代错误、不合常理的场景物件及越过当前剧情。',
   'imagePrompt 只描述第 0 秒的一张可拍摄画面：景别、机位、光线、人物位置与朝向、姿态、表情、服装、视线目标、道具状态和环境细节。必须与 shot.startState 一致；同场连续镜头首帧必须承接上一镜 shot.endState，保持真实空间关系、朝向、服装与道具状态；同机位保持屏幕左右，反打或主观镜头按新视角投影。换景或闪回用 locationId/timeId 和 transition 明确区分。不要写“参考图”“图 1”等字样。',
+  'imagePrompt 不写时间轴、阶段列表、起落幅对照或四格布局，只写一个瞬间。多个动作阶段只在 videoPrompt 中按时间依次描述，表示同一完整画面的演化，不能同时展示为多个画面。',
   'videoPrompt 写从首帧开始的连续画面变化：按时间顺序写 0 秒起幅、动作与表情变化、镜头运动轨迹、镜尾落幅状态（与 shot.endState 一致）。每镜只拍一个连贯动作或表演节拍，有多个节拍时标明镜内时间段（如 0–2 秒、2–4 秒），从 0 秒计时。对白发生时嘴型只服务于当前说话人，听者保持看向说话人并做自然反应；不得让任何角色在无叙事理由时看向镜头。只写本镜发生的事，不写后续剧情，不切镜。内心独白保持嘴唇自然，不对口型；画外音人物保持在画外。',
   '同场连续动作共用一个动作组，每个镜头单独生成视频。按表演节拍、对白与停顿计算时长，每镜 1–30 秒；超过时长拆镜，禁止统一默认四秒或靠加速台词塞入动作。镜内发起新动作时首帧保留发起前的状态，在视频中完成发起、过程与反应；接续上一镜正在进行的动作时，首帧可处于动作中，但必须承接姿态、方向及物件状态，不能无故重置动作。保留文字道具及确切字样。分镜图和视频不添加字幕、标题、标号、水印或边框。输出前自检：对白对象、人物朝向、视线目标、180 度轴线、首尾状态、素材与信息揭示必须一致。',
   '按世界空间而非屏幕坐标承接连续动作：startState 明确人物或物件在原场景中的起点与姿态，videoPrompt 交代本镜内必要的转身、移动、接触或交接，endState 记录落点与结果；机位或景别变化无需让人物额外搬位。不要把“开始某动作”当作已到达另一个地点，不凭空增加助跑区或中间位置。仅当已给出的状态确实无法由镜内过程连接时才调整调度；允许正常省略和动作衔接，不强制每次改变动作都加全景或过渡镜头。',
@@ -62,7 +63,7 @@ export function changesSpaceTime(scene, previous) {
     : SCENE_CHANGE.test(current.transition || '') || SCENE_CHANGE.test(scene.title || '');
 }
 
-export function performanceConstraint(shot, characters = []) {
+export function performanceConstraint(shot, characters = [], { firstFrame = false } = {}) {
   if (shot?.pov?.type === 'subjective') return `主观机位：观察者为 ${shot.pov.characterId}，相机位于其眼睛位置。理由：${shot.pov.reason}。${shot.pov.observerVisible ? `只允许按明确理由显示自身局部：${shot.pov.visibilityReason}。` : '观察者本人不入镜。'}被观察者面向此交流对象时允许看向镜头方向，这不是直视观众；保持真实空间位置、眼线高度与视线匹配。`;
   const names = new Map(characters.map(item => [item.id, item.name]));
   const label = id => names.has(id) ? `${names.get(id)}（${id}）` : id;
@@ -70,7 +71,9 @@ export function performanceConstraint(shot, characters = []) {
   return [
     '表演与视线约束：人物只朝向已写明的交流对象或动作目标；面对面对白可采用侧面、过肩或反打视角，禁止无理由直视镜头/观众；保持空间位置和 180 度轴线，同机位连续拍摄不得交换站位，切换机位后的屏幕方位按新机位投影。剧本安排的背对、回避与肢体互动按具体节拍执行。',
     dialogue.length && '普通客观对白机位约束（优先于提示词中的推近、环绕和正脸口播要求）：摄影机固定在对话轴线侧边，全程保持首帧机位、景别与构图，不推拉、不摇移、不绕到人物正面；人物身体和视线朝向交流对象，以侧脸或四分之三侧脸面对彼此。画外对象继续留在原画外方向，不为对白补入镜。',
-    ...dialogue.map(item => `${item.start}–${item.end} 秒：${label(item.speakerId)}向${label(item.listenerId)}说话；${item.delivery === 'offscreen' ? '说话人保持画外，入镜者不代说、不对口型' : '仅说话人按台词自然动嘴，听者不代说、不同步对口型；若说话人嘴部被遮挡或背对机位，保留遮挡和朝向，不转向观众展示嘴型'}。`),
+    ...dialogue.map(item => firstFrame
+      ? `交流关系：${label(item.speakerId)}向${label(item.listenerId)}说话的对象关系仅用于确定首帧朝向和视线；保持第 0 秒姿态，不绘制说话过程或后续反应。${item.delivery === 'offscreen' ? '说话人保持画外。' : '嘴部被遮挡或背对机位，保留遮挡和朝向。'}`
+      : `${item.start}–${item.end} 秒：${label(item.speakerId)}向${label(item.listenerId)}说话；${item.delivery === 'offscreen' ? '说话人保持画外，入镜者不代说、不对口型' : '仅说话人按台词自然动嘴，听者不代说、不同步对口型；若说话人嘴部被遮挡或背对机位，保留遮挡和朝向，不转向观众展示嘴型'}。`),
   ].filter(Boolean).join('\n');
 }
 
@@ -107,6 +110,10 @@ function continuityText(scene, previous) {
   return `衔接：本集开场镜头，建立空间、人物关系与光线基调${transition ? `；入镜方式：${transition}` : ''}。`;
 }
 
+export const FIRST_FRAME_CONSTRAINT = '输出契约：这是一张第 0 秒的电影截图，直接作为视频首帧，整个画布只有一个取景窗口、一个瞬间。人物、道具和背景处于同一个连续空间，遵守统一机位、透视、光照与遮挡关系，完整铺满画幅。禁止把人物与背景拆成不同区域、分层展示、上下两层或前后景独立面板；前后景只表示同一场景内的自然空间纵深。参考素材的网格仅用于识别外观；提取各视图共有特征后重新构图，不继承分格布局。其他文本中的动作阶段、对白时间段、前后状态和景别变化仅供理解，不能展开为多幅画面；只画本镜首帧状态，所有后续变化留给视频按时间先后发生。禁止故事板排版、连续动作图、上下堆叠画面、分屏和拼图。';
+
+export const VIDEO_FRAME_CONSTRAINT = '画面演化约束：全程只有一个铺满画幅的画面，承接输入首帧的统一机位、透视和空间关系，人物与背景不分层展示。动作阶段和时间段表示同一画面随时间依次变化，不能同时并列、上下分格或复制成多个画面。';
+
 export function shotPrompts(scene, context = {}) {
   const { shot, duration, imagePrompt, videoPrompt } = scene;
   if (!shot) return { imagePrompt, videoPrompt };
@@ -132,16 +139,20 @@ export function shotPrompts(scene, context = {}) {
       heading,
       shot.purpose && `叙事功能：${shot.purpose}`,
       `首帧画面（0 秒）：${imagePrompt}`,
-      shot.framing && `起幅景别：${shot.framing}`,
+      shot.startState && `本镜首帧状态：${shot.startState}`,
+      shot.framing && `起幅景别：${shot.framing.split(/→|->|至/)[0].trim()}`,
       shot.lens && `焦段与视角：${shot.lens}`,
       style && `全剧视觉风格：${style}`,
       assetLine,
       continuity,
       ...anchors,
-      performanceRule,
+      performanceConstraint(shot, [...characters, ...assets], { firstFrame: true }),
+      castConstraint(shot, assets, characters),
+      FIRST_FRAME_CONSTRAINT,
       '只输出当前镜头第 0 秒的一张画面。本镜锚定优先；动作和道具保持首帧状态，留到视频中再发生变化。无字幕、镜号或水印。',
     ].filter(Boolean).join('\n'),
     videoPrompt: [
+      VIDEO_FRAME_CONSTRAINT,
       heading,
       shot.purpose && `叙事功能：${shot.purpose}`,
       `画面提示词（0–${duration} 秒）：${videoPrompt}`,

@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { listProviders } from './providers.mjs';
+import { localComfy } from './local-comfy.mjs';
 import { AppError, openWorkflow } from './workflow.mjs';
 import { exportDraft, findJianyingDraftRoot, openDraftFolder, openJianying } from './jianying.mjs';
 
@@ -78,7 +79,7 @@ async function draftDirectory() {
   return findJianyingDraftRoot();
 }
 
-export async function createApp({ dataRoot = path.join(root, '.data'), workflowOptions = {}, detectDraft = draftDirectory, openEditor = openJianying } = {}) {
+export async function createApp({ dataRoot = path.join(root, '.data'), workflowOptions = {}, detectDraft = draftDirectory, openEditor = openJianying, comfyService = localComfy } = {}) {
   const mediaRoot = path.join(dataRoot, 'media');
   const exportRoot = path.join(dataRoot, 'exports');
   const credentialFile = path.join(dataRoot, 'credentials.json');
@@ -98,12 +99,28 @@ export async function createApp({ dataRoot = path.join(root, '.data'), workflowO
   }
   let credentialWrite = Promise.resolve();
   const exports = new Map();
+  const settings = async () => ({ providers: listProviders(), draftConfigured: Boolean(await detectDraft()),
+    comfyui: await comfyService.status().catch(error => ({ running: false, managed: false, canStart: false, error: error.message })) });
 
   async function api(request, response, url) {
     const [, , resource, id, action, detail] = url.pathname.split('/');
     const method = request.method;
+    if (resource === 'comfyui' && !id) {
+      try {
+        if (method === 'GET') return json(response, await comfyService.status());
+        if (method === 'POST') {
+          const { action: control } = await body(request);
+          if (!['start', 'stop'].includes(control)) throw new AppError(400, '请选择启动或关闭本地 ComfyUI。');
+          if (control === 'stop' && workflow.list().some(({ id: projectId }) => workflow.get(projectId).nodes
+            .some(node => node.provider === 'comfyui' && node.status === 'running'))) {
+            throw new AppError(409, '本地视频正在生成，请等待当前节点完成后再关闭 ComfyUI。');
+          }
+          return json(response, await comfyService[control]());
+        }
+      } catch (error) { throw error instanceof AppError ? error : new AppError(409, error.message); }
+    }
     if (resource === 'settings' && !id) {
-      if (method === 'GET') return json(response, { providers: listProviders(), draftConfigured: Boolean(await detectDraft()) });
+      if (method === 'GET') return json(response, await settings());
       if (method === 'POST') {
         const { providerId, apiKey, endpoint } = await body(request);
         const provider = listProviders().find((item) => item.id === providerId);
@@ -125,7 +142,7 @@ export async function createApp({ dataRoot = path.join(root, '.data'), workflowO
         });
         credentialWrite = save.catch(() => {});
         await save;
-        return json(response, { providers: listProviders(), draftConfigured: Boolean(await detectDraft()) });
+        return json(response, await settings());
       }
     }
     if (resource === 'projects') {
@@ -182,7 +199,7 @@ export async function createApp({ dataRoot = path.join(root, '.data'), workflowO
   }
 
   await mkdir(dataRoot, { recursive: true });
-  return createServer(async (request, response) => {
+  const server = createServer(async (request, response) => {
     response.setHeader('x-content-type-options', 'nosniff');
     response.setHeader('referrer-policy', 'no-referrer');
     response.setHeader('content-security-policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'");
@@ -203,10 +220,22 @@ export async function createApp({ dataRoot = path.join(root, '.data'), workflowO
       json(response, { error: error instanceof AppError ? error.message : '本地服务处理失败，请查看终端。' }, error.status || 500);
     }
   });
+  server.once('close', () => { void comfyService.close().catch(error => console.error(error.message)); });
+  return server;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const app = await createApp({ dataRoot: process.env.TALEFRAME_DATA_ROOT || undefined });
   const port = Number(process.env.PORT || 4173);
   app.listen(port, '127.0.0.1', () => console.log(`TaleFrame 工作台 http://127.0.0.1:${app.address().port}`));
+  let exiting = false;
+  const shutdown = async () => {
+    if (exiting) return;
+    exiting = true;
+    app.close();
+    try { await localComfy.close(); }
+    finally { process.exit(0); }
+  };
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
 }

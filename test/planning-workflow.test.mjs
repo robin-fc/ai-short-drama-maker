@@ -15,7 +15,7 @@ async function waitFor(check) {
   for (let i = 0; i < 600; i++) { const result = check(); if (result) return result; await setTimeout(10); }
   assert.fail('工作流没有到达预期状态');
 }
-async function fixture(t, { hold, rejectReview, transient, invalidStage, onUpdate, verifyVerdict = 'confirmed' } = {}) {
+async function fixture(t, { hold, rejectReview, transient, invalidStage, onUpdate, lateOpening, timingReview, verifyVerdict = 'confirmed' } = {}) {
   for (const [name, value] of [['AGNES_API_KEY', 'fixture-key'], ['AGNES_BASE_URL', 'https://model.invalid/v1']]) {
     const old = process.env[name]; process.env[name] = value;
     t.after(() => { if (old === undefined) delete process.env[name]; else process.env[name] = old; });
@@ -29,7 +29,9 @@ async function fixture(t, { hold, rejectReview, transient, invalidStage, onUpdat
     if (transient && stage === 'performance' && textCalls.filter(value => value === stage).length === 1) return Response.json({ error: { message: 'Service unavailable' } }, { status: 503 });
     if (stage === invalidStage) return Response.json({ choices: [{ message: { content: stage === 'review' ? '{"summary":"通过","issues":null}' : '未返回 JSON' } }] });
     const rejected = rejectReview && (rejectReview !== 'once' || textCalls.filter(value => value === 'review').length === 1);
-    const value = stage === 'verification' ? confirmedVerification(body.messages[1].content) : stage === 'review' ? rejected ? { summary: '存在语义冲突', issues: [{ severity: 'error', stage: 'storyboard', code: 'spoiler', message: '画面提前泄露真相', evidence: '开场镜头出现揭示道具' }] } : passingReview : roommateCase[stage];
+    const value = structuredClone(stage === 'verification' ? confirmedVerification(body.messages[1].content) : stage === 'review' ? rejected ? { summary: '存在语义冲突', issues: [{ severity: 'error', stage: 'storyboard', code: 'spoiler', message: '画面提前泄露真相', evidence: '开场镜头出现揭示道具' }] } : passingReview : roommateCase[stage]);
+    if (stage === 'review' && timingReview) value.issues = [{ severity: 'error', stage: 'performance', code: 'late_opening_hook', message: '开场超过十秒', evidence: '第一集' }];
+    if (stage === 'performance' && lateOpening && (lateOpening === 'always' || textCalls.filter(value => value === 'performance').length === 1)) value.scenes[0].beats[0].duration = 11;
     if (stage === 'verification' && verifyVerdict !== 'confirmed') {
       value.summary = '没有明确冲突，保留补充交代的建议。';
       for (const decision of value.decisions) { decision.verdict = verifyVerdict; decision.reason = '现有证据不足以认定冲突，可补充动作过程。'; decision.references = []; }
@@ -211,6 +213,32 @@ test('按反馈修订从最早失败阶段重做并复查，保留原剧本且�
   assert.equal(content.revisionFeedback[0].code, 'spoiler');
   assert.match(content.revisionInstructions, /保留对白/);
   await assert.rejects(workflow.control(id, { action: 'repair' }), { status: 409 });
+});
+
+test('正式工作流开场超过十秒仍完成四阶段，建议与原稿一并持久化，不重写改编', async t => {
+  const { workflow, id, textCalls, mediaCalls, open } = await fixture(t, { lateOpening: 'always' });
+  const script = workflow.get(id).script;
+  await workflow.control(id, { action: 'run', nodeId: 'review' });
+  await waitFor(() => ['done', 'error'].includes(workflow.get(id).job.status));
+  const project = workflow.get(id);
+  assert.equal(project.job.status, 'done', project.job.reason);
+  assert.equal(project.planning.status, 'passed');
+  assert.deepEqual(textCalls, ['adaptation', 'performance', 'storyboard', 'review']);
+  assert.ok(project.planning.review.issues.some(issue => issue.code === 'late_opening_hook' && issue.severity === 'warning'));
+  assert.equal(project.script, script);
+  assert.equal(mediaCalls.length, 0);
+  assert.equal((await open()).get(id).planning.status, 'passed');
+});
+
+test('模型把纯开场超时误报为错误时降为节奏建议，不触发复核、重写或媒体请求', async t => {
+  const { workflow, id, textCalls, mediaCalls } = await fixture(t, { lateOpening: 'always', timingReview: true });
+  await workflow.control(id, { action: 'run', nodeId: 'review' });
+  await waitFor(() => ['done', 'error'].includes(workflow.get(id).job.status));
+  const project = workflow.get(id);
+  assert.equal(project.job.status, 'done', project.job.reason);
+  assert.deepEqual(textCalls, ['adaptation', 'performance', 'storyboard', 'review']);
+  assert.ok(project.planning.review.issues.every(issue => issue.severity === 'warning'));
+  assert.equal(mediaCalls.length, 0);
 });
 
 test('旧单规划节点迁移为四节点后保留失败意见和已完成阶段，可直接修订', async t => {

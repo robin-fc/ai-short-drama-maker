@@ -1,17 +1,28 @@
 import { randomUUID } from 'node:crypto';
 import { sceneNodes } from './demo.mjs';
 
-export function removeNodes(project, nodes, invalidateDownstream) {
+export function removeNodes(project, nodes, invalidateDownstream, { preserveScenes = true } = {}) {
   const removed = new Set(nodes.map(({ id }) => id));
   // Invalidate all dependencies before removing any reference or node.
   for (const node of nodes) invalidateDownstream(project, node);
   const scenes = new Set(nodes.filter(({ type }) => type === 'image').map(({ sceneId }) => sceneId));
   const assets = new Set(nodes.filter(({ type }) => type === 'asset').map(({ visualAssetId }) => visualAssetId));
   for (const node of project.nodes) if (scenes.has(node.sceneId)) removed.add(node.id);
+  // Keep the creator's settings, but never restore deleted output or task state.
+  if (preserveScenes) {
+    for (const episode of project.episodes) for (const scene of episode.scenes) {
+      for (const node of project.nodes.filter(node => node.sceneId === scene.id && removed.has(node.id))) {
+        if (!['image', 'video'].includes(node.type)) continue;
+        (scene.mediaSettings ??= {})[node.type] = Object.fromEntries(
+          ['prompt', 'inputText', 'provider', 'model', 'x', 'y', 'groupId']
+            .filter(key => node[key] !== undefined).map(key => [key, node[key]]));
+      }
+    }
+  }
   project.nodes = project.nodes.filter(({ id }) => !removed.has(id));
   project.visualAssets = (project.visualAssets ?? []).filter(({ id }) => !assets.has(id));
   for (const episode of project.episodes) {
-    episode.scenes = episode.scenes.filter((scene) => !scenes.has(scene.id) && project.nodes.some(({ sceneId }) => sceneId === scene.id));
+    if (!preserveScenes) episode.scenes = episode.scenes.filter((scene) => !scenes.has(scene.id) && project.nodes.some(({ sceneId }) => sceneId === scene.id));
     for (const scene of episode.scenes) scene.visualAssetIds = (scene.visualAssetIds ?? []).filter((id) => !assets.has(id));
   }
   for (const node of project.nodes) {

@@ -5,7 +5,7 @@ const ROW_STEP = 232;
 const CARD_HEIGHT = { plan: 170, performance: 170, storyboard: 170, review: 170, library: 170, asset: 188, image: 188, video: 188 };
 const MIN_SCALE = 0.02;
 const MAX_SCALE = 2.5;
-const STAGES = { plan: '影视化改编', performance: '表演节拍', storyboard: '分镜拆解', review: '语义校验', asset: '素材库', image: '分镜图', video: '分镜视频' };
+const STAGES = { plan: '影视化改编', performance: '表演节拍', storyboard: '分镜拆解', review: '语义校验', library: '素材库', asset: '素材', image: '分镜图', video: '分镜视频' };
 const planningTypes = ['plan', 'performance', 'storyboard', 'review'];
 const isPlanning = node => planningTypes.includes(node.type);
 const LIBRARY_ID = '__library__';
@@ -384,7 +384,7 @@ export function mountCanvas(host, { onSelect, onMove, onAdd, onViewChange, onCom
   function drawLanes() {
     lanes.replaceChildren();
     for (const [type, label] of Object.entries(STAGES)) {
-      const first = models.filter(model => model.node.type === type || type === 'asset' && model.node.type === 'library').sort((left, right) => left.y - right.y)[0];
+      const first = models.filter(model => model.node.type === type).sort((left, right) => left.y - right.y)[0];
       if (!first) continue;
       const item = element('span', 'tf-canvas-lane', `${String(Object.keys(STAGES).indexOf(type) + 1).padStart(2, '0')} · ${label}`);
       item.style.transform = `translate(${first.x}px, ${first.y - 36}px)`;
@@ -465,7 +465,7 @@ export function mountCanvas(host, { onSelect, onMove, onAdd, onViewChange, onCom
       if (node.sceneId && !sceneMeta.has(node.sceneId)) sceneMeta.set(node.sceneId, { index: lastIndex++ });
       const { scene, index } = sceneMeta.get(node.sceneId) ?? {};
       const row = node.type === 'asset' ? assetIndex++ : index ?? 0;
-      const stage = node.type === 'library' ? 4 : stages.indexOf(node.type);
+      const stage = stages.indexOf(node.type);
       const oldModel = oldModels.get(node.id);
       const last = drag?.positions?.some((point) => point.id === node.id) ? oldModel : null;
       const poster = node.type === 'video' ? posters.get(node.sceneId) : null;
@@ -534,7 +534,7 @@ export function mountCanvas(host, { onSelect, onMove, onAdd, onViewChange, onCom
       const ready = nodes.filter(({ type, status }) => type === 'asset' && status === 'done').length;
       const counts = [['character', '人物'], ['location', '场景'], ['prop', '道具']].map(([kind, label]) => `${label} ${assets.filter((asset) => asset.kind === kind).length}`).join(' · ');
       nodes.push({ id: LIBRARY_ID, type: 'library', title: '素材库 · 共用视觉设定',
-        x: project.canvasLayout?.library?.x ?? 1112, y: project.canvasLayout?.library?.y ?? -ROW_STEP,
+        x: project.canvasLayout?.library?.x, y: project.canvasLayout?.library?.y,
         status: nodes.some(({ type, status }) => type === 'asset' && status === 'running') ? 'running' : assets.length ? ready === assets.length ? 'done' : 'idle' : 'idle',
         text: assets.length ? `${counts}\n设定图 ${ready} / ${assets.length} 已完成\n点击查看素材与引用关系` : '拆解剧本 → 提取人物、场景、道具\n生成共用设定图 → 引用到分镜\n旧项目可重新拆解以建立素材库' });
     }
@@ -607,8 +607,8 @@ export function mountCanvas(host, { onSelect, onMove, onAdd, onViewChange, onCom
     const positions = [];
     for (const model of models) {
       const { node } = model;
-      const x = node.type === 'library' ? 1112 : Object.keys(STAGES).indexOf(node.type) * (CARD_WIDTH + COLUMN_GAP);
-      const y = node.type === 'library' ? -ROW_STEP : node.type === 'plan' ? 9 : node.type === 'asset' ? assetRow++ * ROW_STEP : (sceneRows.get(node.sceneId) ?? 0) * ROW_STEP;
+      const x = Object.keys(STAGES).indexOf(node.type) * (CARD_WIDTH + COLUMN_GAP);
+      const y = node.type === 'plan' ? 9 : node.type === 'asset' ? assetRow++ * ROW_STEP : (sceneRows.get(node.sceneId) ?? 0) * ROW_STEP;
       if (node.x !== x || node.y !== y) positions.push({ id: node.id, x, y });
       model.x = x;
       model.y = y;

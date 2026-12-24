@@ -88,6 +88,8 @@ export function createTransport(meta, save) {
         const failure = new Error(`模型服务返回 HTTP ${response.status}${typeof message === 'string' ? ` · ${scrub(message).slice(0, 300)}` : ''}`);
         failure.retryAfter = response.headers.get('retry-after') || undefined;
         failure.providerCode = payload?.code || detail?.code;
+        failure.providerParam = detail?.param;
+        failure.requestId = log.requestId;
         throw failure;
       }
       log.status = 'success';
@@ -95,7 +97,8 @@ export function createTransport(meta, save) {
     } catch (error) {
       log.status = 'error';
       log.error = scrub(error.message);
-      throw Object.assign(new Error(log.error, { cause: error }), { status: log.httpStatus, retryAfter: error.retryAfter, providerCode: error.providerCode });
+      throw Object.assign(new Error(log.error, { cause: error }), { status: log.httpStatus, retryAfter: error.retryAfter,
+        providerCode: error.providerCode, providerParam: error.providerParam, requestId: error.requestId || log.requestId });
     } finally {
       log.durationMs = Date.now() - start;
       await save(log);

@@ -45,12 +45,15 @@ test('项目管理 API 支持重命名、删除全部项目、持久化空列表
   assert.equal((await created.json()).title, '重新开始');
 });
 
-test('删除分镜图清理对应视频、分镜和连续性引用，保留其他分镜并持久化', async (t) => {
+test('删除分镜图清理对应视频和连续性引用，保留分镜信息供补全并持久化', async (t) => {
   const { workflow, open } = await fixture(t);
   await assert.rejects(workflow.deleteNode('demo', 'plan'), { status: 409 });
+  const originalScene = structuredClone(workflow.get('demo').episodes[0].scenes[0]);
   const result = await workflow.deleteNode('demo', 'image-s01');
   assert.ok(!result.nodes.some((node) => node.sceneId === 's01'));
-  assert.ok(!result.episodes[0].scenes.some((scene) => scene.id === 's01'));
+  assert.ok(result.episodes[0].scenes.some((scene) => scene.id === 's01'));
+  assert.equal(result.episodes[0].scenes[0].imagePrompt, originalScene.imagePrompt);
+  assert.equal(result.episodes[0].scenes[0].description, originalScene.description);
   assert.equal(result.nodes.find((node) => node.id === 'image-s02').status, 'stale');
   assert.equal(result.nodes.find((node) => node.id === 'video-s02').status, 'stale');
   assert.deepEqual(result.nodes.find((node) => node.id === 'image-s02').asset.referenceSceneIds, []);
@@ -72,7 +75,7 @@ test('删除素材节点移除所有引用，删除视频保留分镜图并允�
   await workflow.control('demo', { action: 'run' });
   for (let i = 0; i < 300 && workflow.get('demo').job.status === 'running'; i++) await setTimeout(10);
   assert.equal(workflow.get('demo').job.status, 'done');
-  assert.ok(!workflow.get('demo').nodes.some((node) => node.id === 'video-s03'));
+  assert.equal(workflow.get('demo').nodes.find((node) => node.id === 'video-s03').status, 'done');
 });
 
 test('运行中及暂停后尚未完成的节点阻止删除项目和节点', async (t) => {

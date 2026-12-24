@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { planScreenplay, validatePlanning, parseSemanticReview, PlanningValidationError, normalizeStoryboard } from '../server/planning.mjs';
+import { planScreenplay, validatePlanning, parseSemanticReview, PlanningValidationError, normalizeStoryboard, validateOpeningTiming } from '../server/planning.mjs';
 import { changesSpaceTime, performanceConstraint, shotPrompts, speechText } from '../server/storyboard.mjs';
 import { roommateCase, trainCase, quietCase, passingReview, confirmedVerification } from './fixtures/planning-cases.mjs';
 
@@ -50,13 +50,15 @@ test('创作纲领、每集真实开场事件和叙事承诺构成新改编契�
   }
 });
 
-test('开场十秒按真实节拍及分镜累计时间核对，跨集分别计时', () => {
+test('开场十秒只作节奏建议，节拍和分镜超时均不阻断，跨集分别计时', () => {
   const slowBeat = structuredClone(roommateCase);
   slowBeat.performance.scenes[0].beats[0].duration = 8;
-  assert.ok(validatePlanning(slowBeat).some(issue => issue.stage === 'performance' && issue.code === 'late_opening_hook'));
+  assert.deepEqual(validatePlanning(slowBeat), []);
+  assert.ok(validateOpeningTiming(slowBeat).some(issue => issue.stage === 'performance' && issue.severity === 'warning'));
   const slowShot = structuredClone(roommateCase);
   slowShot.storyboard.episodes[0].scenes[0].duration = 8;
-  assert.ok(validatePlanning(slowShot).some(issue => issue.stage === 'storyboard' && issue.code === 'late_opening_hook'));
+  assert.deepEqual(validatePlanning(slowShot), []);
+  assert.ok(validateOpeningTiming(slowShot).some(issue => issue.stage === 'storyboard' && issue.severity === 'warning'));
   const multi = structuredClone(trainCase);
   const second = structuredClone(trainCase);
   second.adaptation.scenes[0].id = 'station2'; second.adaptation.scenes[0].episode = '第二集';
@@ -71,7 +73,8 @@ test('开场十秒按真实节拍及分镜累计时间核对，跨集分别计�
   multi.storyboard.episodes.push(...second.storyboard.episodes);
   assert.deepEqual(validatePlanning(multi), []);
   multi.storyboard.episodes[1].scenes[0].duration = 11;
-  assert.ok(validatePlanning(multi).some(issue => issue.stage === 'storyboard' && issue.code === 'late_opening_hook' && issue.evidence === '第二集'));
+  assert.deepEqual(validatePlanning(multi), []);
+  assert.ok(validateOpeningTiming(multi).some(issue => issue.stage === 'storyboard' && issue.severity === 'warning' && issue.evidence === '第二集'));
 });
 
 test('字幕是可见动作，真正的声音仍必须绑定有效人物且反馈具体修订方式', () => {
@@ -83,6 +86,105 @@ test('字幕是可见动作，真正的声音仍必须绑定有效人物且反�
   const issue = validatePlanning({ adaptation: value.adaptation }).find(issue => issue.code === 'unknown_speaker');
   assert.match(issue.evidence, /speakerId/);
   assert.match(issue.suggestion, /字幕或环境音效/);
+});
+
+test('未登记声音可联动补充角色表，修订与初次改编使用同一完整输出契约', async () => {
+  const broken = structuredClone(quietCase.adaptation);
+  broken.characters = [];
+  const systems = [], seen = [];
+  const output = await run(quietCase, { complete: async (stage, system, content) => {
+    seen.push(stage);
+    if (stage === 'adaptation') {
+      systems.push(system);
+      const context = JSON.parse(content);
+      assert.equal(context.repairTargets, undefined);
+      assert.equal(context.repairMode, undefined);
+      if (systems.length === 1) return broken;
+      assert.equal(context.revisionCandidate.value.characters.length, 0);
+      assert.ok(context.revisionFeedback.some(issue => issue.code === 'unknown_speaker'));
+    }
+    return structuredClone(stage === 'review' ? passingReview : quietCase[stage]);
+  } });
+  assert.equal(systems[0], systems[1]);
+  assert.deepEqual(seen, ['adaptation', 'adaptation', 'performance', 'storyboard', 'review']);
+  assert.equal(output.planning.status, 'passed');
+  assert.equal(output.planning.adaptation.scenes[0].events[0].text, broken.scenes[0].events[0].text);
+  assert.deepEqual(output.planning.adaptation.characters, quietCase.adaptation.characters);
+  assert.deepEqual(validatePlanning(output.planning), []);
+});
+
+test('旧字段补丁失败保留原候选，重试返回完整对象即可恢复，不再生成字段修订目标', async () => {
+  const input = fixtureInput(quietCase);
+  const broken = structuredClone(quietCase.adaptation); broken.characters = [];
+  let calls = 0;
+  await assert.rejects(run(quietCase, { input, complete: async () => ++calls === 1 ? broken : { updates: [{ targetId: 'field_1', value: null }] } }),
+    error => error.issues.some(issue => issue.code === 'unknown_speaker') && error.issues.some(issue => issue.code === 'invalid_repair'));
+  assert.deepEqual(input.planning.rejectedOutput.value, broken);
+  const output = await run(quietCase, { input, complete: async (stage, _system, content) => {
+    if (stage === 'adaptation') {
+      const context = JSON.parse(content);
+      assert.deepEqual(context.revisionCandidate.value, broken);
+      assert.equal(context.failedRepair.updates[0].value, null);
+      assert.equal(context.repairTargets, undefined);
+    }
+    return structuredClone(stage === 'review' ? passingReview : quietCase[stage]);
+  } });
+  assert.equal(output.planning.status, 'passed');
+  assert.equal(output.planning.rejectedOutput, undefined);
+});
+
+test('开场超过十秒仍完成四阶段，仅在审查结果记录节奏建议，不重写或重复调用', async () => {
+  const slow = structuredClone(trainCase);
+  slow.performance.scenes[0].beats[0].duration = 15;
+  slow.storyboard.episodes[0].scenes[0].duration = 15;
+  const seen = [];
+  const output = await run(slow, { complete: async stage => {
+    seen.push(stage);
+    return structuredClone(stage === 'review' ? passingReview : slow[stage]);
+  } });
+  assert.deepEqual(seen, ['adaptation', 'performance', 'storyboard', 'review']);
+  assert.equal(output.planning.status, 'passed');
+  assert.equal(output.planning.review.issues.length, 2);
+  assert.ok(output.planning.review.issues.every(issue => issue.severity === 'warning' && issue.code === 'late_opening_hook'));
+  assert.deepEqual(validatePlanning(output.planning), []);
+});
+
+test('独立表演节点超过十秒仍保留真实时长并完成，不回退改编', async () => {
+  const input = { ...fixtureInput(trainCase), planningTarget: 'adaptation' };
+  await run(trainCase, { input });
+  input.planningTarget = 'performance';
+  const seen = [];
+  const output = await run(trainCase, { input, complete: async (stage, _system, content) => {
+    seen.push(stage);
+    const context = JSON.parse(content);
+    return { beats: context.scene.events.map(event => ({ eventIds: [event.id], motivation: '建立到站', action: event.text,
+      reaction: '列车接近', focus: '车门', duration: 15 })) };
+  } });
+  assert.deepEqual(seen, ['performance']);
+  assert.equal(output.planning.status, 'ready');
+  assert.equal(output.planning.performance.scenes[0].beats[0].duration, 15);
+  assert.equal(output.planning.repairFrom, undefined);
+});
+
+test('完整修订返回空对象时保留原候选与核心事实反馈，格式错误不能覆盖创作问题', async () => {
+  const input = { ...fixtureInput(trainCase), planningTarget: 'adaptation' };
+  await run(trainCase, { input });
+  input.planning.rejectedOutput = { stage: 'adaptation', value: structuredClone(trainCase.adaptation) };
+  input.planning.feedback = [{ severity: 'error', stage: 'adaptation', code: 'character_relationship',
+    evidence: '第一集', message: '人物关系错误', suggestion: '保留原稿的亲属关系' }];
+  for (const response of [{}, null]) {
+    await assert.rejects(run(trainCase, { input, complete: async () => response }), error =>
+      error.issues.some(issue => issue.code === 'character_relationship') && error.issues.some(issue => issue.code === 'invalid_shape'));
+    assert.deepEqual(input.planning.rejectedOutput.value, trainCase.adaptation);
+    assert.deepEqual(input.planning.rejectedOutput.failedRepair, response);
+  }
+  await run(trainCase, { input, complete: async (_stage, _system, content) => {
+    const context = JSON.parse(content);
+    assert.ok(context.revisionFeedback.some(issue => issue.suggestion?.includes('亲属关系')));
+    assert.deepEqual(context.revisionCandidate.value, trainCase.adaptation);
+    return structuredClone(trainCase.adaptation);
+  } });
+  assert.equal(input.planning.feedback, undefined);
 });
 
 test('入镜清单不能用重复角色 ID 表示多个身体', () => {

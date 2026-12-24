@@ -4,7 +4,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { demoProject, demoScenes, planningNodes, planningTypes, planningStage, sceneNodes, legacyPlanningPrompts } from './demo.mjs';
 import { classifyProviderError, DEFAULT_MODELS, generate, listProviders, retryAfterMs, supportsImageReferences } from './providers.mjs';
-import { ASSET_VIEWS, DEFAULT_STYLE, assetSheetPrompt, shotPrompts, performanceConstraint, castConstraint, speechText } from './storyboard.mjs';
+import { ASSET_VIEWS, DEFAULT_STYLE, assetSheetPrompt, shotPrompts, performanceConstraint, castConstraint, speechText, FIRST_FRAME_CONSTRAINT, VIDEO_FRAME_CONSTRAINT } from './storyboard.mjs';
 import { createTransport, persistAsset, imageDataUrl } from './transport.mjs';
 import { removeNodes, pasteNodes } from './canvas.mjs';
 import { syncVisualAsset } from './visual-assets.mjs';
@@ -122,6 +122,29 @@ function orderedNodes(project, job) {
   const neededPlanning = planning.slice(0, limit + 1);
   if (neededPlanning.some(pending)) return neededPlanning;
   if (job.planningOnly || requested && planningStage(requested) && !job.downstream) return [];
+  const scope = requested?.episodeId || job.episodeId;
+  for (const episode of project.episodes) {
+    if (scope && episode.id !== scope) continue;
+    for (const [index, scene] of episode.scenes.entries()) {
+      if (requested && !planningStage(requested) && requested.type !== 'asset' && requested.sceneId !== scene.id) continue;
+      const missing = ['image', 'video'].filter(type => !project.nodes.some(node => node.sceneId === scene.id && node.type === type));
+      if (!missing.length) continue;
+      const defaults = sceneNodes(episode.id, scene, {
+        style: project.style, previous: episode.scenes[index - 1], next: episode.scenes[index + 1],
+        assets: continuityFor(project, scene), characters: project.planning?.adaptation?.characters,
+      });
+      for (const node of defaults.filter(node => missing.includes(node.type))) {
+        Object.assign(node, scene.mediaSettings?.[node.type]);
+        project.nodes.push(node);
+        if (scene.mediaSettings) delete scene.mediaSettings[node.type];
+      }
+      if (scene.mediaSettings && !Object.keys(scene.mediaSettings).length) delete scene.mediaSettings;
+      if (missing.includes('image')) {
+        const video = project.nodes.find(node => node.sceneId === scene.id && node.type === 'video');
+        if (video) invalidate(video);
+      }
+    }
+  }
   const library = project.nodes.filter(({ type }) => type === 'asset');
   const assetsFor = (scenes) => {
     const ids = new Set(scenes.flatMap((scene) => scene?.visualAssetIds ?? []));
@@ -352,7 +375,7 @@ export async function openWorkflow({ dataRoot, mediaRoot, transport = createTran
         if (action === 'delete' || action === 'cut') {
           const removable = nodes.filter(node => !planningStage(node));
           if (!removable.length) throw new AppError(409, '四个规划节点不能删除。');
-          removeNodes(project, removable, invalidateDownstream);
+          removeNodes(project, removable, invalidateDownstream, { preserveScenes: action !== 'cut' });
           selectedIds = [];
         } else if (action === 'move') {
           if (!Array.isArray(command.positions) || !command.positions.length || command.positions.length > 1000) throw new AppError(400, '节点位置无效。');
@@ -437,6 +460,8 @@ export async function openWorkflow({ dataRoot, mediaRoot, transport = createTran
     const channel = node.type === 'video' ? '视频' : node.type === 'image' || node.type === 'asset' ? '图片' : '文本';
     const guidance = info.kind === 'quota'
       ? `${providerName} 额度不足或余额用尽：请到模型设置充值，或在右侧把「${node.title}」的模型渠道切换为其他已配置的${channel}渠道后，点击“重试并继续”。`
+      : info.kind === 'content_policy'
+        ? `${providerName} 的内容审核拒绝了「${node.title}」。请查看调用记录中的实际提示词和参考素材，调整该镜头的表现内容后再手动重试；当前请求不会自动重试。`
       : info.kind === 'auth'
         ? `请到模型设置检查 ${providerName} 的 API Key 与站点配置，或在右侧切换「${node.title}」的模型渠道后重试。`
         : info.kind === 'rate_limit'
@@ -566,17 +591,27 @@ export async function openWorkflow({ dataRoot, mediaRoot, transport = createTran
             '参考图是外观设定参考，不是成片构图或拼图模板：场景参考只还原空间结构、固定设施、材质与光线方向，不照搬取景；道具参考只锁定外形与状态。最终只生成一张单幅完整画面，禁止把设定图、四格、多视图、白底人像、分屏或拼贴画进成片，禁止重复主体。',
           ] : [];
           const characters = [...(snapshot.planning?.adaptation?.characters || []), ...assets];
-          const performanceGuard = scene?.shot ? [performanceConstraint(scene.shot, characters), castConstraint(scene.shot, assets, characters)] : [];
+          // Older saved image nodes contain the generated timed performance block.
+          // Replace only that known block; preserve the user's other prompt edits.
+          const nodePrompt = node.type === 'image' && scene?.shot
+            ? node.prompt.replace(performanceConstraint(scene.shot, characters), performanceConstraint(scene.shot, characters, { firstFrame: true }))
+              .replace(`起幅景别：${scene.shot.framing}`, `起幅景别：${scene.shot.framing?.split(/→|->|至/)[0].trim()}`)
+            : node.prompt;
+          const performanceGuard = scene?.shot ? [performanceConstraint(scene.shot, characters, { firstFrame: node.type === 'image' }), castConstraint(scene.shot, assets, characters)] : [];
           const prompt = [
-            text ? `分镜文本：${text}\n生成提示词：${node.prompt}` : node.prompt,
+            text ? `分镜文本：${text}\n生成提示词：${nodePrompt}` : nodePrompt,
             node.type !== 'plan' && scene?.shot && style && !node.prompt.includes(style) && `全剧视觉风格：${style}`,
             ...referenceBlock,
             assets.length && `共用视觉设定（补充参考画面与首帧，本镜明确安排的状态变化优先）：\n${assets.map(({ name, description }) => `- ${name}：${description}`).join('\n')}`,
             ...performanceGuard,
+            node.type === 'image' && scene?.shot?.startState && `本镜首帧状态（只绘制此瞬间）：${scene.shot.startState}`,
+            node.type === 'image' && FIRST_FRAME_CONSTRAINT,
+            node.type === 'video' && VIDEO_FRAME_CONSTRAINT,
           ].filter(Boolean).join('\n');
           const requireFirstFrame = type === 'video' && Boolean(scene?.shot || libraryAssets.length);
           if (requireFirstFrame && !(source || imageData)) throw new Error('分镜图不可用，请重新生成后再运行视频。');
           const modelInput = { script: snapshot.script, title: snapshot.title, aspect: node.type === 'asset' ? '16:9' : snapshot.aspect, scene, duration: scene?.duration,
+              ...(type === 'video' && { videoPrompt: node.prompt }),
               ...(type === 'plan' && { planning: snapshot.planning, planningTarget: planningStage(node), directorNotes: snapshot.nodes[0].directorNotes || '', revisionInstructions: node.revisionInstructions || '' }),
               ...(node.type === 'asset' && { imageSize: '2K' }), requireFirstFrame,
               referenceImages: references.map(({ url }) => url), imageUrl: source || imageData, imageSourceUrl: source, imageDataUrl: imageData };

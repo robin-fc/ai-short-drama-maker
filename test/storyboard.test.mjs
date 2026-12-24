@@ -111,3 +111,23 @@ test('空镜不因旁白添加人物，主观交流保留视角，非对白镜�
   assert.doesNotMatch(performanceConstraint({ speech: [{ delivery: 'innerVoice', speakerId: 'c1' }] }), /摄影机固定在对话轴线侧边/);
   assert.match(performanceConstraint({ speech: [{ delivery: 'offscreen', speakerId: 'c2', listenerId: 'c1', start: 0, end: 2 }] }), /说话人保持画外，入镜者不代说、不对口型/);
 });
+
+test('多阶段表演只进入视频，分镜图只包含起幅瞬间和静态交流关系', () => {
+  const prompts = shotPrompts({ title: '逻辑悖论', duration: 7,
+    imagePrompt: '病房中景，病人平躺，两名警察站在床边。',
+    videoPrompt: '0–4 秒警察询问；4–6 秒病人报出车牌；6–7 秒警察笔尖停顿。',
+    shot: { framing: '中景→近景', startState: '病人平躺，警察持记录板。', endState: '警察笔尖停顿。',
+      speech: [{ speakerId: 'police', listenerId: 'patient', delivery: 'onscreen', start: 0.5, end: 4 }] },
+  });
+  assert.match(prompts.imagePrompt, /本镜首帧状态：病人平躺，警察持记录板/);
+  assert.match(prompts.imagePrompt, /起幅景别：中景\n/);
+  assert.match(prompts.imagePrompt, /交流关系：police向patient说话/);
+  assert.match(prompts.imagePrompt, /参考素材的网格仅用于识别外观/);
+  assert.match(prompts.imagePrompt, /直接作为视频首帧/);
+  assert.match(prompts.imagePrompt, /分层展示、上下两层/);
+  assert.match(prompts.imagePrompt, /统一机位、透视、光照与遮挡关系/);
+  assert.doesNotMatch(prompts.imagePrompt, /0\.5–4 秒|4–6 秒|笔尖停顿|中景→近景/);
+  assert.match(prompts.videoPrompt, /4–6 秒病人报出车牌/);
+  assert.match(prompts.videoPrompt, /镜尾落幅（必须停在）：警察笔尖停顿/);
+  assert.match(prompts.videoPrompt, /同一画面随时间依次变化/);
+});

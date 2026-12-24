@@ -6,6 +6,7 @@ import test from 'node:test';
 import { setTimeout } from 'node:timers/promises';
 import { generate } from '../server/providers.mjs';
 import { openWorkflow } from '../server/workflow.mjs';
+import { FIRST_FRAME_CONSTRAINT, performanceConstraint } from '../server/storyboard.mjs';
 
 const apiKey = 'fixture-request-api-key';
 const responseKey = 'fixture-response-api-key';
@@ -48,6 +49,68 @@ function mockProvider(t, { hold } = {}) {
   });
   return calls;
 }
+
+test('删除全部分镜媒体后重启，一键生成复用分镜与自定义设置，先补首帧再补视频', async (t) => {
+  const calls = mockProvider(t);
+  const storage = await fixture(t);
+  let workflow = await storage.open();
+  const { id } = await workflow.create({ script: '甲集 站台来信。乙集 列车进站。' });
+  await workflow.control(id, { action: 'run' });
+  await waitFor(() => workflow.get(id).job.status === 'done', '首次生成未完成');
+  const original = structuredClone(workflow.get(id));
+  const firstImage = original.nodes.find(node => node.type === 'image');
+  const firstVideo = original.nodes.find(node => node.type === 'video');
+  await workflow.editNode(id, firstImage.id, { prompt: '站台中景，人物站在灯下。', inputText: '雨停后的站台', model: 'fixture-custom-image', x: 650, y: 40 });
+  await workflow.editNode(id, firstVideo.id, { prompt: '人物缓慢抬头。', model: 'fixture-custom-video' });
+  const removed = await workflow.canvasCommand(id, { action: 'delete', nodeIds: original.nodes.filter(node => node.sceneId).map(node => node.id) });
+  assert.equal(removed.project.nodes.filter(node => node.sceneId).length, 0);
+  assert.deepEqual(removed.project.episodes.map(ep => ep.scenes.map(scene => scene.id)), original.episodes.map(ep => ep.scenes.map(scene => scene.id)));
+  workflow = await storage.open();
+  calls.length = 0;
+  await workflow.control(id, { action: 'run' });
+  await waitFor(() => workflow.get(id).job.status === 'done', '删除全部媒体后未补全');
+  const completed = workflow.get(id);
+  assert.deepEqual(calls.map(call => call.type), ['image', 'video', 'image', 'video']);
+  assert.equal(calls[0].model, 'fixture-custom-image');
+  assert.ok(calls[0].prompt.includes('雨停后的站台'));
+  assert.ok(calls[0].prompt.includes('站台中景，人物站在灯下。'));
+  assert.ok(calls.filter(call => call.type === 'image').every(call => call.prompt.includes(FIRST_FRAME_CONSTRAINT)));
+  assert.equal(calls[1].model, 'fixture-custom-video');
+  assert.ok(calls[1].prompt.includes('人物缓慢抬头。'));
+  assert.ok(calls.filter(call => call.type === 'video').every(call => call.image === image));
+  assert.equal(completed.nodes.find(node => node.id === firstImage.id).x, 650);
+  assert.equal(completed.nodes.find(node => node.id === firstImage.id).y, 40);
+  assert.equal(completed.nodes.length, original.nodes.length);
+  assert.ok(completed.nodes.every(node => node.status === 'done'));
+  assert.ok(completed.episodes.every(ep => ep.scenes.every(scene => !scene.mediaSettings)));
+  calls.length = 0;
+  await workflow.control(id, { action: 'run' });
+  await waitFor(() => workflow.get(id).job.status === 'done', '重复一键生成未结束');
+  assert.deepEqual(calls, [], '已完成的节点不重复生成');
+});
+
+test('仅删除视频时复用首帧，按集补全不生成其他集的缺失视频', async (t) => {
+  const calls = mockProvider(t);
+  const storage = await fixture(t);
+  const workflow = await storage.open();
+  const { id } = await workflow.create({ script: '站台来信。' });
+  await workflow.control(id, { action: 'run' });
+  await waitFor(() => workflow.get(id).job.status === 'done', '首次生成未完成');
+  const original = structuredClone(workflow.get(id));
+  const videos = original.nodes.filter(node => node.type === 'video');
+  for (const node of videos) await workflow.deleteNode(id, node.id);
+  calls.length = 0;
+  await workflow.control(id, { action: 'run', episodeId: original.episodes[0].id });
+  await waitFor(() => workflow.get(id).job.status === 'done', '按集补全未结束');
+  assert.deepEqual(calls.map(call => call.type), ['video']);
+  assert.equal(calls[0].image, image);
+  assert.ok(!workflow.get(id).nodes.some(node => node.id === videos[1].id));
+  assert.deepEqual(workflow.get(id).nodes.filter(node => node.type === 'image'), original.nodes.filter(node => node.type === 'image'));
+  await workflow.control(id, { action: 'run' });
+  await waitFor(() => workflow.get(id).job.status === 'done', '整剧补全未结束');
+  assert.deepEqual(calls.map(call => call.type), ['video', 'video']);
+  assert.equal(workflow.get(id).nodes.length, original.nodes.length);
+});
 
 async function fixture(t, { release, modelRunner = runModel, retryDelays } = {}) {
   const dataRoot = await mkdtemp(path.join(tmpdir(), 'taleframe-workflow-'));
@@ -116,7 +179,7 @@ test('按依赖生成多集分镜，暂停后继续，并按节点重试和保�
   await workflow.control(id, { action: 'retry', nodeId: firstImageId, downstream: true });
   await waitFor(() => workflow.get(id).job.status === 'done', '按节点重试未结束');
   assert.deepEqual(calls.slice(5).map(({ type, scene }) => [type, scene]), [['image', '甲集镜头'], ['video', '甲集镜头']]);
-  assert.equal(calls[5].prompt, '分镜文本：乘客在雨中等车\n生成提示词：调整后的低机位画面');
+  assert.equal(calls[5].prompt, `分镜文本：乘客在雨中等车\n生成提示词：调整后的低机位画面\n${FIRST_FRAME_CONSTRAINT}`);
   assert.equal(calls[5].model, 'fixture-custom-image');
 
   const reopened = await storage.open();
@@ -431,7 +494,8 @@ test('专业分镜方案注入统一风格、首尾帧衔接与按人物优先�
   assert.match(image1.prompt, /单幅分镜首帧/);
   assert.match(image1.prompt, /严禁分屏、上下分格/);
   assert.match(image1.prompt, new RegExp(`全剧视觉风格：${style}`));
-  assert.match(image1.prompt, /起幅景别：中景→近景/);
+  assert.match(image1.prompt, /起幅景别：中景\n/);
+  assert.doesNotMatch(image1.prompt, /起幅景别：中景→近景/);
   assert.match(image1.prompt, /入镜素材：室友A（人物）、室友B（人物）、男生宿舍（场景）、手纸卷（道具）/);
   assert.match(image1.prompt, /本集开场镜头/);
   assert.doesNotMatch(image1.prompt, /包含对话|包含音效|风扇声/);
@@ -471,7 +535,7 @@ test('已有项目保留旧提示词，重新生成时仍注入人物唯一性�
   await waitFor(() => workflow.get(id).job.status === 'done', '初始生成未完成');
   const imageNode = workflow.get(id).nodes.find(node => node.type === 'image');
   const videoNode = workflow.get(id).nodes.find(node => node.type === 'video');
-  await workflow.editNode(id, imageNode.id, { prompt: '旧构图：肩背前景' });
+  await workflow.editNode(id, imageNode.id, { prompt: `旧构图：肩背前景\n${performanceConstraint(scenes[0].shot, visualAssets)}` });
   await workflow.editNode(id, videoNode.id, { prompt: '旧镜头缓慢推近，乙开口' });
   workflow = await setup.open();
   calls.length = 0;
@@ -486,7 +550,11 @@ test('已有项目保留旧提示词，重新生成时仍注入人物唯一性�
     assert.match(call.prompt, /优先于提示词中的推近/);
   }
   assert.match(calls[0].prompt, /旧构图：肩背前景/);
+  assert.match(calls[0].prompt, /整个画布只有一个取景窗口、一个瞬间/);
+  assert.doesNotMatch(calls[0].prompt, /0–2 秒/);
   assert.match(calls[1].prompt, /旧镜头缓慢推近/);
+  assert.match(calls[1].prompt, /同一画面随时间依次变化/);
+  assert.match(calls[1].prompt, /0–2 秒/);
   assert.deepEqual(calls[1].input.referenceImages, []);
   assert.equal(calls[1].input.requireFirstFrame, true);
   assert.equal(calls[1].input.imageUrl, image);
@@ -540,4 +608,32 @@ test('限流错误按退避重试后继续，不把整个工作流卡死', async
   }, '限流重试后工作流未完成');
   assert.deepEqual(calls, ['plan', 'plan', 'image', 'video']);
   assert.equal(done.nodes[0].status, 'done');
+});
+
+test('图片渠道内容审核拒绝时准确提示、保存请求信息并停止，不自动重试或提交视频', async t => {
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ error: {
+    code: 'content_policy_violation', param: 'prompt',
+    message: '无法生成该内容，请修改提示词后重试 (request id: original-request)',
+  } }, { status: 400, headers: { 'x-request-id': 'gateway-request' } }));
+  const setup = await fixture(t, { retryDelays: [1, 1], modelRunner: async ({ type, request }) => {
+    calls.push(type);
+    if (type === 'plan') return { episodes: [{ title: '第一集', scenes: [{ title: '反应特写', description: '人物听见电话', imagePrompt: '面部特写', videoPrompt: '转头倾听', duration: 4 }] }] };
+    return request('https://model.invalid/images/generations', { method: 'POST', body: JSON.stringify({ prompt: '面部特写' }) });
+  } });
+  const workflow = await setup.open();
+  const { id } = await workflow.create({ script: '人物听见电话。' });
+  await workflow.control(id, { action: 'run' });
+  const failed = await waitFor(() => workflow.get(id).job.status === 'error' && workflow.get(id), '审核拒绝后工作流没有停止');
+  assert.deepEqual(calls, ['plan', 'image']);
+  assert.equal(failed.job.errorKind, 'content_policy');
+  const node = failed.nodes.find(node => node.type === 'image');
+  assert.match(node.error, /内容审核拒绝/);
+  assert.match(node.error, /不会自动重试/);
+  assert.match(node.error, /original-request/);
+  assert.equal(failed.script, '人物听见电话。');
+  const logs = workflow.logs(id);
+  assert.equal(logs.length, 1);
+  assert.equal(workflow.log(id, logs[0].id).response.error.code, 'content_policy_violation');
+  assert.equal((await setup.open()).get(id).job.errorKind, 'content_policy');
 });

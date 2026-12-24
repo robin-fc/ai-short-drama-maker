@@ -28,8 +28,8 @@ test('真实浏览器：多选、批量移动、删除撤销、复制编组及�
   seed.episodes[0].scenes[0].visualAssetIds = ['character'];
   // Start with a legacy Agnes node, while keeping the new-project default covered.
   const legacyVideo = seed.nodes.find((node) => node.id === 'video-s01');
-  assert.equal(legacyVideo.provider, 'grsai');
-  assert.equal(legacyVideo.model, 'wan-3.0');
+  assert.equal(legacyVideo.provider, 'comfyui');
+  assert.equal(legacyVideo.model, 'minimax-h3-fl2va-q4');
   legacyVideo.provider = 'agnes';
   legacyVideo.model = 'agnes-video-3.0-preview';
   const rejected = structuredClone(seed);
@@ -42,7 +42,14 @@ test('真实浏览器：多选、批量移动、删除撤销、复制编组及�
   seed.nodes.reverse(); // Storage order must not determine storyboard layout.
   await writeFile(path.join(temp, 'data', 'projects.json'), JSON.stringify({ projects: [seed, rejected], logs: [] }));
   const modelCalls = [];
-  const server = await createApp({ dataRoot: path.join(temp, 'data'), workflowOptions: { runModel: async args => {
+  let localRunning = false, localStarts = 0, localStops = 0;
+  const localStatus = () => ({ running: localRunning, managed: localRunning, canStart: true, busy: false, url: 'http://127.0.0.1:8188' });
+  const server = await createApp({ dataRoot: path.join(temp, 'data'), comfyService: {
+    status: async () => localStatus(),
+    start: async () => { localRunning = true; localStarts++; return localStatus(); },
+    stop: async () => { localRunning = false; localStops++; return localStatus(); },
+    close: async () => {},
+  }, workflowOptions: { runModel: async args => {
     modelCalls.push(args.input.planningTarget || args.type);
     assert.equal(args.type, 'plan', '按反馈修订不会触发媒体请求');
     return planScreenplay({ ...args, onUpdate: args.onPlanningUpdate, complete: async stage => structuredClone(stage === 'review' ? passingReview : roommateCase[stage]) });
@@ -118,8 +125,22 @@ test('真实浏览器：多选、批量移动、删除撤销、复制编组及�
   await call('Emulation.setDeviceMetricsOverride', { width: 1600, height: 1000, deviceScaleFactor: 1, mobile: false });
   await call('Page.navigate', { url: `http://127.0.0.1:${server.address().port}` });
   await wait("document.querySelectorAll('.tf-node').length === 12");
-  assert.equal(await evaluate("document.querySelectorAll('.tf-canvas-lane').length"), 7);
+  assert.equal(await evaluate("document.querySelectorAll('.tf-canvas-lane').length"), 8);
+  const library = await rect('__library__'), asset = await rect('asset-character');
+  assert.ok(library.x + library.width < asset.x, '素材应位于素材库右侧');
+  assert.ok(Math.abs(library.y - asset.y) < 0.02, '素材库与首个素材顶部对齐');
   assert.equal(await evaluate("document.querySelectorAll('.tf-canvas-edges path').length"), 11);
+  await evaluate("document.querySelector('[data-action=settings]').click()");
+  await wait("document.querySelector('dialog [data-provider-setting]')");
+  await evaluate("const localChannel = document.querySelector('dialog [data-provider-setting]'); localChannel.value='comfyui'; localChannel.dispatchEvent(new Event('change',{bubbles:true}))");
+  await wait("document.querySelector('[data-comfy-status]')?.textContent.includes('自动启动')");
+  assert.equal(await evaluate("document.querySelector('dialog [name=apiKey]')"), null);
+  await evaluate("document.querySelector('[data-action=comfy-start]').click()");
+  await wait("document.querySelector('[data-comfy-status]')?.textContent.includes('由 TaleFrame 管理')");
+  await evaluate("document.querySelector('[data-action=comfy-stop]').click()");
+  await wait("document.querySelector('[data-comfy-status]')?.textContent.includes('未运行')");
+  assert.equal(localStarts, 1); assert.equal(localStops, 1);
+  await evaluate("document.querySelector('dialog [data-action=close-dialog]').click()");
   await click('plan');
   await wait("document.querySelector('.inspector-form')?.dataset.node === 'plan'");
   assert.equal(await evaluate("document.querySelector('[name=directorNotes]').value"), roommateCase.directorNotes);
@@ -190,17 +211,25 @@ test('真实浏览器：多选、批量移动、删除撤销、复制编组及�
   await wait("fetch('/api/projects/demo').then(r=>r.json()).then(p=>p.nodes.every(n=>Number.isFinite(n.x) && Number.isFinite(n.y)))");
   const arranged = await project();
   assert.equal(arranged.nodes.find(n => n.type === 'plan').x, 0);
-  assert.equal(arranged.nodes.find(n => n.type === 'asset').x, 1112);
+  assert.deepEqual(arranged.canvasLayout.library, { x: 1112, y: 0 });
+  assert.equal(arranged.nodes.find(n => n.type === 'asset').x, 1390);
   for (const [index, scene] of arranged.episodes[0].scenes.entries()) {
     const image = arranged.nodes.find(n => n.sceneId === scene.id && n.type === 'image');
     const video = arranged.nodes.find(n => n.sceneId === scene.id && n.type === 'video');
-    assert.deepEqual([image.x, video.x, image.y, video.y], [1390, 1668, index * 232, index * 232]);
+    assert.deepEqual([image.x, video.x, image.y, video.y], [1668, 1946, index * 232, index * 232]);
   }
   assert.equal(await evaluate("document.querySelectorAll('.tf-canvas-edges path').length"), 11);
   // Reload confirms persistence; a single undo restores every original position.
   await call('Page.reload');
   await wait("document.querySelectorAll('.tf-node').length === 12");
-  assert.equal(await evaluate("document.querySelector('[data-node-id=\"image-s01\"]').style.transform"), 'translate(1390px, 0px)');
+  assert.equal(await evaluate("document.querySelector('[data-node-id=\"image-s01\"]').style.transform"), 'translate(1668px, 0px)');
+  await call('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+  await evaluate("document.querySelector('[aria-label=\"缩放以容纳整张画布\"]').click()");
+  const narrowLibrary = await rect('__library__'), narrowAsset = await rect('asset-character');
+  assert.ok(narrowLibrary.x + narrowLibrary.width < narrowAsset.x, '窄屏仍保持左右关系');
+  assert.ok(Math.abs(narrowLibrary.y - narrowAsset.y) < 0.02);
+  await call('Emulation.setDeviceMetricsOverride', { width: 1600, height: 1000, deviceScaleFactor: 1, mobile: false });
+  await evaluate("document.querySelector('[aria-label=\"缩放以容纳整张画布\"]').click()");
   await evaluate("document.querySelector('.tf-canvas').focus()");
   await key('z', 2);
   await wait("fetch('/api/projects/demo').then(r=>r.json()).then(p=>p.nodes.every(n=>!('x' in n)))");
@@ -264,6 +293,16 @@ test('真实浏览器：多选、批量移动、删除撤销、复制编组及�
   assert.equal((await project()).episodes[0].scenes.length, 4);
   await key('z', 2);
   await wait("document.querySelectorAll('.tf-node').length === 12");
+  // Regenerate deleted media through the actual one-click button.
+  const beforeRegenerate = await project();
+  await click('image-s01'); await click('video-s01', 8);
+  await key('Delete');
+  await wait("fetch('/api/projects/demo').then(r=>r.json()).then(p=>!p.nodes.some(n=>n.sceneId==='s01'))");
+  assert.deepEqual((await project()).episodes[0].scenes.map(scene => scene.id), beforeRegenerate.episodes[0].scenes.map(scene => scene.id));
+  await evaluate("document.querySelector('#run-button').click()");
+  await wait("fetch('/api/projects/demo').then(r=>r.json()).then(p=>p.job.status==='done' && p.nodes.filter(n=>n.sceneId==='s01').length===2 && p.nodes.filter(n=>n.sceneId==='s01').every(n=>n.status==='done'))");
+  await wait("document.querySelectorAll('.tf-node').length === 12");
+  assert.deepEqual((await project()).episodes[0].scenes.map(scene => scene.id), beforeRegenerate.episodes[0].scenes.map(scene => scene.id));
   await key('?');
   await wait("document.querySelector('#dialog').open && document.querySelector('#dialog').textContent.includes('快捷键')");
   await evaluate("document.querySelector('#dialog').close(); localStorage.setItem('taleframe.project', 'feedback')");

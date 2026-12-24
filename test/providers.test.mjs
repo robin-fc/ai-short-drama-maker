@@ -135,10 +135,10 @@ test('四阶段的无效 JSON 均携带原响应修订一次，不重复已完�
   }
 });
 
-test('改编、表演及分镜只填写固定修订目标值，再执行完整校验', async context => {
+test('改编首次生成和修订使用相同完整输出格式，再执行完整校验', async context => {
   setEnv(context, 'AGNES_API_KEY', 'fixture-key');
-  for (const [target, path, value, breakValue] of [
-    ['adaptation', '/scenes/0/events/0/text', '列车开进站台', a => { a.scenes[0].events[0].text = ''; }],
+  for (const [target, value, breakValue] of [
+    ['adaptation', '列车开进站台', a => { a.scenes[0].events[0].text = ''; }],
   ]) {
     const seen = [];
     const output = await generate({ type: 'plan', input: { script: trainCase.script }, request: async (_url, init) => {
@@ -147,12 +147,14 @@ test('改编、表演及分镜只填写固定修订目标值，再执行完整�
       seen.push(stage);
       let result = structuredClone(replyFor(body.messages[0].content, trainCase));
       if (stage === target) {
-        if (!input.repairMode) breakValue(result);
+        if (!input.revisionCandidate) breakValue(result);
         else {
-          assert.equal(input.repairMode, 'field-values');
-          assert.match(body.messages[0].content, /程序负责定位和替换/);
+          assert.equal(input.repairMode, undefined);
+          assert.equal(input.repairTargets, undefined);
+          assert.match(body.messages[0].content, /首次生成与任何修订始终返回同一完整改编对象/);
           assert.equal(input.revisionCandidate.stage, target);
-          result = { updates: [{ targetId: input.repairTargets.find(target => target.path === path).targetId, value }] };
+          assert.equal(input.revisionCandidate.value.scenes[0].events[0].text, '');
+          result.scenes[0].events[0].text = value;
         }
       }
       return { choices: [{ message: { content: JSON.stringify(result) } }] };
@@ -163,7 +165,7 @@ test('改编、表演及分镜只填写固定修订目标值，再执行完整�
   }
 });
 
-test('补丁 JSON 格式失败时保留有效原产物，手动重试继续字段修订', async context => {
+test('完整修订 JSON 解析失败时保留原产物，手动重试仍使用同一输出格式', async context => {
   setEnv(context, 'AGNES_API_KEY', 'fixture-key');
   const input = { script: trainCase.script };
   let failRepair = true;
@@ -172,15 +174,15 @@ test('补丁 JSON 格式失败时保留有效原产物，手动重试继续字�
     const data = JSON.parse(body.messages[1].content);
     let result = structuredClone(replyFor(body.messages[0].content, trainCase));
     if (stage === 'adaptation') {
-      if (!data.repairMode) result.scenes[0].events[0].text = '';
-      else if (failRepair) return { choices: [{ message: { content: '补丁返回格式错误' } }] };
-      else { assert.ok(data.revisionFeedback.some(issue => issue.code === 'invalid_event')); result = { updates: [{ targetId: data.repairTargets[0].targetId, value: '列车开进站台' }] }; }
+      if (!data.revisionCandidate) result.scenes[0].events[0].text = '';
+      else if (failRepair) return { choices: [{ message: { content: '修订返回格式错误' } }] };
+      else { assert.ok(data.revisionFeedback.some(issue => issue.code === 'invalid_event')); assert.equal(data.repairMode, undefined); }
     }
     return { choices: [{ message: { content: JSON.stringify(result) } }] };
   };
   await assert.rejects(generate({ type: 'plan', input, request }), /有效 JSON/);
   assert.equal(input.planning.rejectedOutput.value.scenes[0].events[0].text, '');
-  assert.equal(input.planning.rejectedOutput.failedRepair, '补丁返回格式错误');
+  assert.equal(input.planning.rejectedOutput.failedRepair, '修订返回格式错误');
   assert.ok(input.planning.feedback.some(issue => issue.code === 'invalid_event'));
   input.planning.feedback = input.planning.feedback.filter(issue => issue.code === 'invalid_json');
   failRepair = false;
@@ -495,6 +497,26 @@ test('Gemini 使用本地首帧数据并读取视频内容', async (context) => 
   assert.deepEqual(result, { url: 'data:video/mp4;base64,dmlkZW8=', duration: 6 });
 });
 
+test('结果默认每三分钟轮询，短 Retry-After 和临时失败不会恢复高频查询', async () => {
+  const { pollTask } = await import('../server/providers.mjs');
+  const sleeps = [];
+  let queries = 0;
+  const output = await pollTask({
+    vendor: 'Fixture',
+    sleep: async ms => { sleeps.push(ms); },
+    get: async () => {
+      queries += 1;
+      if (queries === 2) throw Object.assign(new Error('限流'), { status: 429, retryAfter: '2' });
+      if (queries === 3) throw Object.assign(new Error('临时失败'), { status: 503 });
+      return { status: queries < 5 ? 'pending' : 'succeeded', url: 'https://example.com/shot.mp4' };
+    },
+    state: response => response.status,
+    value: response => response.url,
+  });
+  assert.equal(output, 'https://example.com/shot.mp4');
+  assert.deepEqual(sleeps, [180_000, 180_000, 180_000, 180_000]);
+});
+
 test('任务轮询逐步拉长间隔，限流时遵守 Retry-After 并退避', async () => {
   const { pollTask } = await import('../server/providers.mjs');
   const sleeps = [];
@@ -526,6 +548,9 @@ test('渠道错误分类区分额度、鉴权、限流与临时故障', async ()
   assert.deepEqual(classifyProviderError(Object.assign(new Error('模型服务返回 HTTP 401 · invalid api key'), { status: 401 })), { kind: 'auth', retryable: false });
   assert.deepEqual(classifyProviderError(Object.assign(new Error('模型服务返回 HTTP 429 · too many requests'), { status: 429 })), { kind: 'rate_limit', retryable: true });
   assert.deepEqual(classifyProviderError(Object.assign(new Error('模型服务返回 HTTP 503 · service unavailable'), { status: 503 })), { kind: 'transient', retryable: true });
+  assert.deepEqual(classifyProviderError(Object.assign(new Error('无法生成该内容'), { status: 400, providerCode: 'content_policy_violation' })), { kind: 'content_policy', retryable: false });
+  assert.deepEqual(classifyProviderError(Object.assign(new Error('审核拒绝'), { status: 400, providerCode: 'content_policy_violation', retryable: false })), { kind: 'content_policy', retryable: false });
+  assert.deepEqual(classifyProviderError(Object.assign(new Error('无效尺寸'), { status: 400, providerCode: 'invalid_size' })), { kind: 'unknown', retryable: false });
   assert.deepEqual(classifyProviderError(new Error('图片任务失败')), { kind: 'unknown', retryable: false });
 });
 

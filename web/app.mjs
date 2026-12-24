@@ -290,6 +290,7 @@ ${node.visualAssetUpdated ? '<div class="notice">引用素材已更新。已有�
       <div class="form-section-title">生成配置</div>
       <label>模型渠道<select name="provider" ${disabled}>${providerChoices(node)}</select></label>
       <label>模型<input name="model" value="${escape(node.model)}" maxlength="200" required ${disabled}></label>
+      ${node.provider === 'comfyui' ? `<p class="fine-print">${node.model === 'wan2.2-ti2v-5b' ? 'Wan2.2：约 480p 无声视频，每镜 1～10 秒。' : 'H3：约 480p，支持生成对白和音效；目标每镜 1～10 秒，短于 4 秒按 4 秒生成，实际时长按模型帧数取整。'}生成时按需启动 ComfyUI；备用渠道可选 Grsai。</p>` : ''}
       ${node.type === 'plan' ? `<label>导演要求<textarea name="directorNotes" maxlength="4000" rows="4" placeholder="人物关系、表演意图、视角或信息揭示要求" ${disabled}>${escape(node.directorNotes || '')}</textarea></label>` : ''}
       ${planningType(node) ? `<label>修订要求<textarea name="revisionInstructions" maxlength="4000" rows="3" placeholder="补充如何处理反馈，例如保留对白，补清动作起点和移动过程" ${disabled}>${escape(node.revisionInstructions || '')}</textarea></label>` : ''}
       ${scene ? `<label>分镜文本<textarea class="shot-text" name="inputText" maxlength="8000" rows="2" ${disabled}>${escape(node.inputText ?? scene.description)}</textarea></label>` : ''}
@@ -404,18 +405,29 @@ function showDeleteNode() {
 }
 
 function showSettings(providerId = 'agnes') {
-  const channels = state.settings.providers.filter((item) => item.keyEnv);
+  const channels = state.settings.providers.filter((item) => item.keyEnv || item.id === 'comfyui');
   const provider = channels.find((item) => item.id === providerId) || channels[0];
+  const local = provider?.id === 'comfyui';
+  const service = state.settings.comfyui || {};
+  const serviceStatus = service.running ? `已运行${service.managed ? ' · 由 TaleFrame 管理' : ' · 手动启动'}${service.busy ? ' · 正在生成或排队' : ''}`
+    : service.canStart ? '未运行 · 生成视频时自动启动' : '未运行 · 请先启动本地 ComfyUI';
   modal('模型设置', `<form class="modal-form" data-form="settings">
-    <p class="modal-copy">新节点默认使用 Agnes。连接渠道后，可在各节点中单独选择模型。</p>
+    <p class="modal-copy">文本、图片默认使用 Agnes，视频默认使用本地 MiniMax H3。可在各节点切换渠道；Grsai 作为手动选择的备用渠道。</p>
     <label>渠道<select name="providerId" data-provider-setting>${channels.map((item) => `<option value="${escape(item.id)}" ${provider?.id === item.id ? 'selected' : ''}>${escape(item.name)}${item.configured ? ' · 已配置' : ''}</option>`).join('')}</select></label>
+    ${local ? `<p class="notice" data-comfy-status>${escape(service.error || serviceStatus)}</p>
+    <p class="fine-print">H3 支持带声音的视频，约 480p，目标每镜 1～10 秒（最短约 4 秒，按帧数取整）；无需 API Key。模型 ID：minimax-h3-fl2va-q4。原有 Wan2.2 无声模型仍可选用：wan2.2-ti2v-5b。${service.canStart ? '生成时会自动启动，已运行时直接复用。' : '在 .env 设置 COMFYUI_HOME 为安装目录后，可由 TaleFrame 自动启动。'}</p>
+    <p class="fine-print">在这里关闭由 TaleFrame 启动的 ComfyUI，可释放显存；在 TaleFrame 终端按 Ctrl+C 退出时也会一并关闭它。手动启动的 ComfyUI 请在其启动窗口按 Ctrl+C 关闭。关闭浏览器页面不会停止服务。</p>
+    <div class="modal-actions"><button type="button" class="button quiet" data-action="comfy-refresh">刷新状态</button>
+      <button type="button" class="button outlined" data-action="comfy-start" ${service.running || !service.canStart ? 'disabled' : ''}>启动 ComfyUI</button>
+      <button type="button" class="button outlined" data-action="comfy-stop" ${!service.managed || !service.running || service.busy ? 'disabled' : ''}>关闭 ComfyUI</button>
+      <button type="button" class="button quiet" data-action="close-dialog">关闭窗口</button></div>` : `
     ${provider?.endpoints ? `<label>API 站点<select name="endpoint">
       ${provider.endpoint ? '' : '<option value="">保留当前自定义地址</option>'}
       ${provider.endpoints.map(({ label, url }) => `<option value="${escape(url)}" ${url === provider.endpoint ? 'selected' : ''}>${escape(label)} · ${escape(url)}</option>`).join('')}
     </select></label>` : ''}
     <label>API Key<input type="password" name="apiKey" maxlength="4000" autocomplete="off" placeholder="${provider?.configured ? '已配置，输入新密钥可更新' : '粘贴平台签发的 API Key'}" required></label>
     <p class="fine-print">密钥保存在本机服务端。也可在 .env 中设置 ${escape(provider?.keyEnv)}。${provider?.baseEnv ? `自定义地址使用 ${escape(provider.baseEnv)}。` : ''}</p>
-    <div class="modal-actions"><button type="button" class="button quiet" data-action="close-dialog">关闭</button><button class="button primary" type="submit">保存配置</button></div></form>`);
+    <div class="modal-actions"><button type="button" class="button quiet" data-action="close-dialog">关闭</button><button class="button primary" type="submit">保存配置</button></div>`}</form>`);
 }
 
 function showAddScene() {
@@ -470,10 +482,6 @@ async function operate(action) {
     if (!form.reportValidity()) return;
     await saveNode(form);
   }
-  if (action === 'run' && state.project.nodes.every((item) => item.status === 'done')) {
-    toast('所有分镜已完成。可从任意节点重试。');
-    return;
-  }
   const data = action === 'retry-node' || action === 'run-node'
     ? { action: node.status === 'done' || action === 'retry-node' ? 'retry' : 'run', nodeId: node.id, downstream: action === 'retry-node' }
     : { action };
@@ -493,7 +501,16 @@ document.addEventListener('click', async (event) => {
     else if (action === 'rename-project' || action === 'delete-project') await showProjectAction(button.dataset.id, action === 'delete-project');
     else if (action === 'close-dialog') closeDialog();
     else if (action === 'toggle-left' || action === 'toggle-right') document.body.classList.toggle(action.replace('toggle', 'show'));
-    else if (action === 'settings') showSettings();
+    else if (action === 'settings') { state.settings = await api('/api/settings'); showSettings(); }
+    else if (['comfy-start', 'comfy-stop', 'comfy-refresh'].includes(action)) {
+      button.disabled = true;
+      try {
+        state.settings.comfyui = action === 'comfy-refresh' ? await api('/api/comfyui')
+          : await api('/api/comfyui', 'POST', { action: action === 'comfy-start' ? 'start' : 'stop' });
+        showSettings('comfyui');
+        if (action !== 'comfy-refresh') toast(action === 'comfy-start' ? '本地 ComfyUI 已启动' : '本地 ComfyUI 已关闭');
+      } finally { button.disabled = false; }
+    }
     else if (!state.project) return;
     else if (action === 'delete-node') showDeleteNode();
     else if (action === 'copy-nodes') await canvasAction('copy');
@@ -632,7 +649,7 @@ setInterval(async () => {
     if (state.panel === 'logs') await refreshLogs();
   } catch { /* the next poll retries a transient failure */ }
   finally { checking = false; }
-}, 950);
+}, 3 * 60_000);
 
 try {
   const [settings, projects] = await Promise.all([api('/api/settings'), api('/api/projects')]);
