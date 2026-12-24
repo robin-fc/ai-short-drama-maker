@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#14151a">
+  <title>TaleFrame · 从故事到分镜的 AI 短剧工作台</title>
+  <meta name="description" content="TaleFrame 是开源的本地 AI 短剧工作台。在无限画布上规划剧本、管理素材、生成分镜与视频，再导出到剪映。">
+  <link rel="canonical" href="https://taleframe.lancy.site/">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="TaleFrame · 让故事，逐镜成形。">
+  <meta property="og:description" content="剧本规划、素材设定、分镜图与视频，在一张无限画布上衔接。开源，本地运行。">
+  <meta property="og:url" content="https://taleframe.lancy.site/">
+  <meta property="og:image" content="https://taleframe.lancy.site/workspace.jpg">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2314151a'/%3E%3Cpath d='M14 17h36v9H37v24H27V26H14z' fill='%23c7f17c'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"TaleFrame","url":"https://taleframe.lancy.site/","applicationCategory":"MultimediaApplication","operatingSystem":"Windows, macOS","description":"开源的本地 AI 短剧工作台：剧本规划、素材设定、分镜图与视频、剪映导出。","license":"https://opensource.org/license/mit","codeRepository":"https://github.com/robin-fc/ai-short-drama-maker"}</script>
+</head>
+<body>
+  <header class="wrap">
+    <a class="brand" href="./" aria-label="TaleFrame 首页"><span class="mark" aria-hidden="true">T</span>TaleFrame</a>
+    <nav aria-label="主导航"><a href="#workflow">工作流</a><a href="#start">本地开始</a><a href="https://lancy.site/">Lancy AI Lab ↗</a></nav>
+  </header>
+  <main>
+    <section class="hero wrap" aria-labelledby="hero-title">
+      <p class="eyebrow"><span></span> OPEN SOURCE · LOCAL WORKSPACE</p>
+      <h1 id="hero-title">让故事，<br><em>逐镜成形。</em></h1>
+      <p class="intro">从一段灵感到一组镜头。把剧本规划、素材设定、分镜图与视频，连接在同一张无限画布上。</p>
+      <div class="actions"><a class="button primary" href="#start">在本地开始 <span>↗</span></a><a class="button secondary" href="https://github.com/robin-fc/ai-short-drama-maker" target="_blank" rel="noopener noreferrer">查看 GitHub <span>↗</span></a></div>
+      <p class="note">本页为项目介绍。完整工作台在你的电脑运行，AI 生成需配置对应模型服务。</p>
+      <figure><div class="window-bar"><span class="dots">● ● ●</span><span>TALEFRAME / THE WORKSPACE</span><span>01 — 04</span></div><img src="workspace.jpg" width="1440" height="900" alt="TaleFrame 深色工作台：剧本规划、素材设定图、分镜图和视频节点在无限画布上连接" fetchpriority="high"><figcaption>一张画布，串起故事的每一步。</figcaption></figure>
+    </section>
+    <section class="workflow wrap" id="workflow" aria-labelledby="workflow-title">
+      <div class="section-heading"><p class="eyebrow">THE PROCESS</p><h2 id="workflow-title">把创作过程，<br>放回你的掌控里。</h2><p>整体推进，也能停在某个镜头。查看每一步的产物，调整提示词，再继续。</p></div>
+      <div class="steps">
+        <article><span class="number">01 / PLAN</span><h3>故事成为剧本</h3><p>输入故事或导入剧本，依次完成影视化改编、表演节拍、分镜拆解与语义校验。原稿始终保留。</p></article>
+        <article><span class="number">02 / ASSETS</span><h3>建立视觉设定</h3><p>集中管理角色、场景与道具，生成设定图，并为各个镜头选择需要引用的素材。</p></article>
+        <article><span class="number">03 / SHOTS</span><h3>逐镜生成画面</h3><p>在无限画布上查看分镜首帧与视频。单独调整节点、切换模型，或从指定步骤重新运行。</p></article>
+        <article><span class="number">04 / EDIT</span><h3>交给剪映继续</h3><p>按当前集或整部剧导出顺序编号的素材包；本机草稿目录可用时，还可创建剪映草稿。</p></article>
+      </div>
+    </section>
+    <section class="start wrap" id="start" aria-labelledby="start-title">
+      <div><p class="eyebrow">YOUR NEXT FRAME</p><h2 id="start-title">下一个镜头，<br>从你的电脑开始。</h2><p>安装 Node.js 24 或更新版本，下载源码后，在项目目录启动。内置示例可离线体验画布、预览和导出。</p><a class="text-link" href="https://github.com/robin-fc/ai-short-drama-maker#快速开始" target="_blank" rel="noopener noreferrer">阅读完整安装与模型配置说明 ↗</a></div>
+      <div class="terminal"><div class="terminal-title">QUICK START <span>NODE.JS ≥ 24</span></div><pre><code>git clone https://github.com/robin-fc/ai-short-drama-maker.git
+cd ai-short-drama-maker
+node --env-file-if-exists=.env server/index.mjs</code></pre><p>启动后打开 <a href="http://127.0.0.1:4173/">http://127.0.0.1:4173/ ↗</a></p></div>
+      <p class="requirements">剧本与绘图可连接 Agnes AI 等渠道；本地视频使用 ComfyUI，需单独安装模型并配置运行环境。AI 服务可能按用量计费。剪映草稿兼容性随版本变化，也可使用素材包导入。</p>
+    </section>
+  </main>
+  <footer class="wrap"><a class="brand" href="https://lancy.site/">Lancy AI Lab ↗</a><span>TaleFrame · MIT License · 本地创作，开源探索。</span><a href="https://github.com/robin-fc/ai-short-drama-maker/issues" target="_blank" rel="noopener noreferrer">反馈与建议 ↗</a></footer>
+</body>
+</html>

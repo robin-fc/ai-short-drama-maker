@@ -4,6 +4,16 @@ TaleFrame 是一个开源的本地 AI 短剧工作台。输入故事或导入剧
 
 ![TaleFrame 的深色分镜工作台](docs/workspace.jpg)
 
+## 项目网站
+
+[项目介绍页](https://taleframe.lancy.site/)部署在 Vercel，发布目录为 `site/`，无需安装依赖或构建。只发布 HTML、CSS 和介绍截图；`.data`、`.env` 与本地工作台服务均不上传。主站 [lancy.site](https://lancy.site/) 提供项目入口。完整工作台按下方步骤在本机运行。
+
+### 发布介绍页
+
+在 `site/` 目录使用 Vercel CLI，将目录明确关联到 `fancong120-4108s-projects/taleframe` 后，先运行 `npx vercel project inspect --non-interactive --scope fancong120-4108s-projects` 核对目标，再执行 `npx vercel deploy --prod --non-interactive --scope fancong120-4108s-projects`。当前采用目录直接部署，未连接 Git 自动部署。默认生产地址为 https://taleframe-steel.vercel.app/。
+
+Namecheap 的 `lancy.site` → **Advanced DNS → Host Records**：添加 `CNAME`，Host 为 `taleframe`，Value 为 `8615ac3c5dced956.vercel-dns-017.com`，TTL 为 Automatic。保持现有 Nameservers、主站、简历和邮件记录不变。若同名 Host 有旧记录，先移除冲突项。保存后在 Vercel 项目的 Domains 中刷新校验，等待 DNS 生效及 HTTPS 证书签发。
+
 ## 快速开始
 
 安装 Node.js 24 或更新版本，然后在仓库目录运行以下命令。本项目没有 npm 依赖。
